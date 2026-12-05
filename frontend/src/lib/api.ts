@@ -103,8 +103,15 @@ export async function inspectCustomObjection(question: string): Promise<CustomIn
   return data;
 }
 
-export async function postTelemetryEvent(payload: TelemetryEventPayload): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>('/api/telemetry/event', {
+export interface TelemetryResponse {
+  ok: boolean;
+  already_issued?: boolean;
+  verdict?: 'clean' | 'with_reservations' | null;
+  created_at?: string | null;
+}
+
+export async function postTelemetryEvent(payload: TelemetryEventPayload): Promise<TelemetryResponse> {
+  return requestJson<TelemetryResponse>('/api/telemetry/event', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

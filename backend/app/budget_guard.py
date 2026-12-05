@@ -1,6 +1,7 @@
-"""Budget Guard and token/cost accounting."""
+"""Budget Guard and token/cost accounting with strict known-model tariffs and UTF-8 upper bounds."""
 
 from dataclasses import dataclass
+import math
 import re
 
 from app.config import Settings
@@ -18,9 +19,24 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "local-facts-guard": (0.0, 0.0),
 }
 
+PAID_MODEL_PRICING: dict[str, tuple[float, float]] = {
+    k: v for k, v in MODEL_PRICING.items() if k != "local-facts-guard"
+}
+
+
+def is_known_paid_model(model: str) -> bool:
+    return model in PAID_MODEL_PRICING
+
+
+def _ceil_usd_6(amount: float) -> float:
+    """Round USD upward to 6 decimal places so limits never under-count."""
+    if amount <= 0.0:
+        return 0.0
+    return math.ceil(amount * 1_000_000 - 1e-12) / 1_000_000
+
 
 def estimate_tokens(text: str) -> int:
-    """Estimate tokens using heuristic: ~2 chars/token for Cyrillic, ~4 for Latin."""
+    """Estimate tokens for local fallback reporting."""
     if not text:
         return 0
     cyr_count = len(CYRILLIC_RE.findall(text))
@@ -29,15 +45,26 @@ def estimate_tokens(text: str) -> int:
     return max(1, tokens)
 
 
+def estimate_upper_bound_input_tokens(system_prompt: str, question: str) -> int:
+    """
+    Mathematically airtight upper bound for BPE prompt tokens:
+    byte-level BPE produces at most 1 token per UTF-8 byte, plus 128 JSON/role overhead tokens.
+    """
+    prompt_bytes = len(system_prompt.encode("utf-8")) + len(question.encode("utf-8"))
+    return max(1, prompt_bytes + 128)
+
+
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    """Calculate call cost in USD based on model pricing table."""
-    in_price, out_price = MODEL_PRICING.get(model, (0.50, 1.50))
-    cost = (input_tokens / 1_000_000) * in_price + (output_tokens / 1_000_000) * out_price
-    return round(cost, 6)
+    """Calculate call cost in USD strictly from known model pricing table, rounded up."""
+    if model not in MODEL_PRICING:
+        raise ValueError(f"Unknown model pricing for {model!r}")
+    in_price, out_price = MODEL_PRICING[model]
+    raw_cost = (input_tokens / 1_000_000) * in_price + (output_tokens / 1_000_000) * out_price
+    return _ceil_usd_6(raw_cost)
 
 
 def estimate_reserve_cost_usd(model: str, input_tokens: int, max_output_tokens: int = 350) -> float:
-    """Conservative upper-bound cost reserved before calling an external LLM."""
+    """Conservative ceiling cost reserved before calling an external LLM."""
     return estimate_cost_usd(model, input_tokens, max_output_tokens)
 
 
@@ -102,12 +129,28 @@ def evaluate_budget_snapshot(
             daily_budget_usd=settings.daily_budget_usd,
         )
 
-    if cost_today >= settings.daily_budget_usd or (cost_today + pending_cost_usd) > settings.daily_budget_usd:
+    if cost_today >= settings.daily_budget_usd:
         return BudgetSnapshot(
             allowed=False,
             kill_switch=False,
             demurrage_active=True,
             reason=f"Исчерпан дневной бюджет токенов (${cost_today:.4f} / ${settings.daily_budget_usd:.2f}).",
+            calls_today=calls_today,
+            daily_max_calls=settings.daily_max_calls,
+            tokens_today=tokens_today,
+            cost_today_usd=cost_today,
+            daily_budget_usd=settings.daily_budget_usd,
+        )
+
+    if (cost_today + pending_cost_usd) > settings.daily_budget_usd:
+        return BudgetSnapshot(
+            allowed=False,
+            kill_switch=False,
+            demurrage_active=True,
+            reason=(
+                f"Остатка дневного бюджета недостаточно для резерва запроса "
+                f"(${cost_today:.4f} + ${pending_cost_usd:.4f} > ${settings.daily_budget_usd:.2f})."
+            ),
             calls_today=calls_today,
             daily_max_calls=settings.daily_max_calls,
             tokens_today=tokens_today,

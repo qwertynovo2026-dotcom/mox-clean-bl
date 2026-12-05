@@ -8,7 +8,13 @@ import type { ClauseId, ClauseStatus, StatsResponse } from '../../types/inspecti
 export interface IssuedActSnapshot {
   issuedAt: string;
   verdict: 'clean' | 'with_reservations';
+  clauseStatuses: Record<ClauseId, ClauseStatus>;
+  defectScore: number | null;
+  customQuestion: string;
+  customAnswer: string | null;
   actText: string;
+  alreadyIssuedNotice?: string | null;
+  serverOnly?: boolean;
 }
 
 interface CertificateViewProps {
@@ -20,10 +26,73 @@ interface CertificateViewProps {
   stats: StatsResponse | null;
   statsLoading: boolean;
   onRefreshStats: () => void;
-  onIssueBL: (verdict: 'clean' | 'with_reservations', buildActText: (issuedAt: string) => string) => Promise<void>;
+  onIssueBL: (
+    verdict: 'clean' | 'with_reservations',
+    buildActText: (issuedAt: string, canonicalVerdict: 'clean' | 'with_reservations') => string,
+  ) => Promise<void>;
   blIssuing: boolean;
   blIssueError: string | null;
   issuedSnapshot: IssuedActSnapshot | null;
+}
+
+const CLAUSE_IDS = Object.keys(CLAUSE_TITLES) as ClauseId[];
+
+export function formatActPlainText(params: {
+  timestamp: string;
+  verdict: 'clean' | 'with_reservations';
+  clauseStatuses: Record<ClauseId, ClauseStatus>;
+  defectScore: number | null;
+  defectMaxScore: number;
+  customQuestion: string;
+  customAnswer: string | null;
+}): string {
+  const {
+    timestamp,
+    verdict,
+    clauseStatuses,
+    defectScore,
+    defectMaxScore,
+    customQuestion,
+    customAnswer,
+  } = params;
+  const openClauses = CLAUSE_IDS.filter((id) => clauseStatuses[id] !== 'cleared');
+  const isClean = verdict === 'clean';
+  const statusText = (status: ClauseStatus) => {
+    if (status === 'cleared') return 'Снята';
+    if (status === 'needs_call') return 'На созвон';
+    return 'Не досмотрена';
+  };
+
+  const lines = [
+    `АКТ ДОСМОТРА · КОНОСАМЕНТ № ${BL_REQUISITES.blNumber}`,
+    `Контейнер (ISO 6346): ${BL_REQUISITES.containerNo}`,
+    `Отправитель: ${BL_REQUISITES.shipperValue}`,
+    `Получатель: ${BL_REQUISITES.consigneeValue}`,
+    `Время отметки: ${timestamp}`,
+    '',
+    `Итоговый статус: ${isClean ? 'CLEAN ON BOARD · ЧИСТЫЙ' : `ПРИНЯТ С ОГОВОРКАМИ (${openClauses.length || 'по факту выпуска'})`}`,
+    `Игра «Найди дефект груза»: ${defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'не пройдена'}`,
+    '',
+    'Статус по оговоркам:',
+    ...CLAUSE_IDS.map((id) => `- ${CLAUSE_TITLES[id].full}: [${statusText(clauseStatuses[id])}]`),
+  ];
+
+  if (customQuestion) {
+    lines.push('', `Свободный запрос инспектора: ${customQuestion}`);
+    if (customAnswer) {
+      lines.push(`Ответ системы: ${customAnswer}`);
+    }
+  }
+
+  if (!isClean && openClauses.length > 0) {
+    lines.push(
+      '',
+      'Повестка на созвон:',
+      ...openClauses.map((id) => `* Проверить/обсудить: ${CLAUSE_TITLES[id].short}`),
+    );
+  }
+
+  return lines.join('\n');
 }
 
 export function CertificateView({
@@ -44,10 +113,16 @@ export function CertificateView({
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [previewTime] = useState<string>(() => formatMaritimeUtc());
 
-  const clauseIds = Object.keys(CLAUSE_TITLES) as ClauseId[];
-  const pendingOrCallClauses = clauseIds.filter((id) => clauseStatuses[id] !== 'cleared');
-  const isClean = pendingOrCallClauses.length === 0;
-  const verdict: 'clean' | 'with_reservations' = isClean ? 'clean' : 'with_reservations';
+  const activeStatuses = issuedSnapshot?.clauseStatuses ?? clauseStatuses;
+  const activeDefectScore = issuedSnapshot ? issuedSnapshot.defectScore : defectScore;
+  const activeCustomQuestion = issuedSnapshot ? issuedSnapshot.customQuestion : customQuestion;
+  const activeCustomAnswer = issuedSnapshot ? issuedSnapshot.customAnswer : customAnswer;
+
+  const pendingOrCallClauses = CLAUSE_IDS.filter((id) => activeStatuses[id] !== 'cleared');
+  const liveVerdict: 'clean' | 'with_reservations' =
+    pendingOrCallClauses.length === 0 ? 'clean' : 'with_reservations';
+  const displayVerdict = issuedSnapshot?.verdict ?? liveVerdict;
+  const isClean = displayVerdict === 'clean';
   const displayTime = issuedSnapshot?.issuedAt ?? previewTime;
 
   const statusText = (status: ClauseStatus) => {
@@ -56,40 +131,28 @@ export function CertificateView({
     return 'Не досмотрена';
   };
 
-  const buildPlainTextAct = (timestamp: string) => {
-    const lines = [
-      `АКТ ДОСМОТРА · КОНОСАМЕНТ № ${BL_REQUISITES.blNumber}`,
-      `Контейнер (ISO 6346): ${BL_REQUISITES.containerNo}`,
-      `Отправитель: ${BL_REQUISITES.shipperValue}`,
-      `Получатель: ${BL_REQUISITES.consigneeValue}`,
-      `Время отметки: ${timestamp}`,
-      '',
-      `Итоговый статус: ${isClean ? 'CLEAN ON BOARD · ЧИСТЫЙ' : `ПРИНЯТ С ОГОВОРКАМИ (${pendingOrCallClauses.length})`}`,
-      `Игра «Найди дефект груза»: ${defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'не пройдена'}`,
-      '',
-      'Статус по оговоркам:',
-      ...clauseIds.map((id) => `- ${CLAUSE_TITLES[id].full}: [${statusText(clauseStatuses[id])}]`),
-    ];
+  const buildActForIssue = (issuedAt: string, canonicalVerdict: 'clean' | 'with_reservations') =>
+    formatActPlainText({
+      timestamp: issuedAt,
+      verdict: canonicalVerdict,
+      clauseStatuses,
+      defectScore,
+      defectMaxScore,
+      customQuestion,
+      customAnswer,
+    });
 
-    if (customQuestion) {
-      lines.push('', `Свободный запрос инспектора: ${customQuestion}`);
-      if (customAnswer) {
-        lines.push(`Ответ системы: ${customAnswer}`);
-      }
-    }
-
-    if (!isClean) {
-      lines.push(
-        '',
-        'Повестка на созвон:',
-        ...pendingOrCallClauses.map((id) => `* Проверить/обсудить: ${CLAUSE_TITLES[id].short}`),
-      );
-    }
-
-    return lines.join('\n');
-  };
-
-  const getCurrentActText = () => issuedSnapshot?.actText ?? buildPlainTextAct(displayTime);
+  const getCurrentActText = () =>
+    issuedSnapshot?.actText ??
+    formatActPlainText({
+      timestamp: displayTime,
+      verdict: displayVerdict,
+      clauseStatuses: activeStatuses,
+      defectScore: activeDefectScore,
+      defectMaxScore,
+      customQuestion: activeCustomQuestion,
+      customAnswer: activeCustomAnswer,
+    });
 
   const handleCopy = async () => {
     const act = getCurrentActText();
@@ -146,56 +209,74 @@ export function CertificateView({
       </div>
 
       <div className="detail-panel" style={{ marginBottom: 16 }}>
-        <div className="mono-label">Сводка досмотра по 5 оговоркам</div>
-        <div className="check-list">
-          {clauseIds.map((id) => {
-            const st = clauseStatuses[id];
-            return (
-              <div
-                key={id}
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '6px 0',
-                  borderBottom: '1px dashed var(--rule-line)',
-                }}
-              >
-                <span
-                  className={st === 'cleared' ? 'clause-title--struck' : ''}
-                  style={{ fontSize: '13.5px', fontWeight: 500 }}
-                >
-                  {CLAUSE_TITLES[id].full}
-                </span>
-                <span className={`clause-status-tag clause-status-tag--${st}`}>
-                  {statusText(st)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="detail-meta">
-          Игра «Найди дефект груза»:{' '}
-          <strong>
-            {defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'ещё не пройдена'}
-          </strong>
-        </div>
-
-        {!isClean && (
-          <div className="callout callout--warn">
-            <strong>Готовая повестка на короткий созвон с MOX:</strong>
-            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-              {pendingOrCallClauses.map((id) => (
-                <li key={id}>
-                  {CLAUSE_TITLES[id].short} — {statusText(clauseStatuses[id])}
-                  {id === 'clause-5' && customQuestion ? ` («${customQuestion}»)` : ''}
-                </li>
-              ))}
-            </ul>
+        {issuedSnapshot?.alreadyIssuedNotice && (
+          <div className="callout callout--warn" role="status">
+            {issuedSnapshot.alreadyIssuedNotice}
           </div>
+        )}
+
+        <div className="mono-label">
+          Сводка досмотра по 5 оговоркам {issuedSnapshot ? '(зафиксированный снимок акта)' : ''}
+        </div>
+
+        {issuedSnapshot?.serverOnly ? (
+          <div className="detail-meta">
+            Канонический вердикт сервера: <strong>{isClean ? 'Чистый' : 'С оговорками'}</strong> ·
+            время фиксации: <strong>{displayTime}</strong>.
+          </div>
+        ) : (
+          <>
+            <div className="check-list">
+              {CLAUSE_IDS.map((id) => {
+                const st = activeStatuses[id];
+                return (
+                  <div
+                    key={id}
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '6px 0',
+                      borderBottom: '1px dashed var(--rule-line)',
+                    }}
+                  >
+                    <span
+                      className={st === 'cleared' ? 'clause-title--struck' : ''}
+                      style={{ fontSize: '13.5px', fontWeight: 500 }}
+                    >
+                      {CLAUSE_TITLES[id].full}
+                    </span>
+                    <span className={`clause-status-tag clause-status-tag--${st}`}>
+                      {statusText(st)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="detail-meta">
+              Игра «Найди дефект груза»:{' '}
+              <strong>
+                {activeDefectScore !== null ? `${activeDefectScore} из ${defectMaxScore}` : 'ещё не пройдена'}
+              </strong>
+            </div>
+
+            {!isClean && pendingOrCallClauses.length > 0 && (
+              <div className="callout callout--warn">
+                <strong>Готовая повестка на короткий созвон с MOX:</strong>
+                <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                  {pendingOrCallClauses.map((id) => (
+                    <li key={id}>
+                      {CLAUSE_TITLES[id].short} — {statusText(activeStatuses[id])}
+                      {id === 'clause-5' && activeCustomQuestion ? ` («${activeCustomQuestion}»)` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
         )}
 
         <div className="signature-row">
@@ -235,7 +316,7 @@ export function CertificateView({
           <button
             type="button"
             className="btn"
-            onClick={() => void onIssueBL(verdict, buildPlainTextAct)}
+            onClick={() => void onIssueBL(liveVerdict, buildActForIssue)}
             disabled={Boolean(issuedSnapshot) || blIssuing}
           >
             {issuedSnapshot
@@ -275,7 +356,7 @@ export function CertificateView({
       </div>
       <div className="originals-grid" style={{ marginBottom: 18 }}>
         {ORIGINAL_SHEETS.map((sheet) => {
-          const confirmed = clauseStatuses[sheet.linkedClause] === 'cleared';
+          const confirmed = activeStatuses[sheet.linkedClause] === 'cleared';
           return (
             <article key={sheet.number} className="original-sheet">
               <div

@@ -38,6 +38,7 @@ class Settings:
     confidence_threshold: float
     kill_switch: bool
     ip_hourly_limit: int
+    telemetry_hourly_limit: int = 120
 
 
 def load_settings() -> Settings:
@@ -61,6 +62,10 @@ def load_settings() -> Settings:
     if ip_hourly_limit < 1:
         raise ValueError(f"IP_HOURLY_LIMIT must be >= 1, got {ip_hourly_limit!r}")
 
+    telemetry_hourly_limit = int(os.getenv("TELEMETRY_HOURLY_LIMIT", "120"))
+    if telemetry_hourly_limit < 1:
+        raise ValueError(f"TELEMETRY_HOURLY_LIMIT must be >= 1, got {telemetry_hourly_limit!r}")
+
     return Settings(
         app_env=os.getenv("APP_ENV", "development"),
         db_path=os.getenv("DB_PATH", default_db),
@@ -68,10 +73,11 @@ def load_settings() -> Settings:
         llm_provider=os.getenv("LLM_PROVIDER", "openai_compatible"),
         llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
-        llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+        llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini").strip(),
         daily_budget_usd=daily_budget_usd,
         daily_max_calls=daily_max_calls,
         confidence_threshold=parse_confidence_threshold(os.getenv("CONFIDENCE_THRESHOLD")),
         kill_switch=parse_strict_bool(os.getenv("KILL_SWITCH"), default=False, name="KILL_SWITCH"),
         ip_hourly_limit=ip_hourly_limit,
+        telemetry_hourly_limit=telemetry_hourly_limit,
     )

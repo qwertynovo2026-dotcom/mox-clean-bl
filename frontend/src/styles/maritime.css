@@ -666,14 +666,6 @@ a {
   .detail-panel {
     padding: 10px;
   }
-  .code-window {
-    padding: 10px 8px;
-    font-size: 11px;
-  }
-  .code-window--interactive {
-    padding: 8px 4px;
-    font-size: 10.5px;
-  }
 }
 
 .lead-note {
@@ -896,6 +888,17 @@ a {
 
 .code-window--interactive {
   padding: 8px 6px;
+}
+
+@media (max-width: 480px) {
+  .code-window {
+    padding: 10px 8px;
+    font-size: 11px;
+  }
+  .code-window--interactive {
+    padding: 8px 4px;
+    font-size: 10.5px;
+  }
 }
 
 .code-line-btn {

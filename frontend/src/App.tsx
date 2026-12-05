@@ -38,6 +38,32 @@ const INITIAL_STATUSES: Record<ClauseId, ClauseStatus> = {
   'clause-5': 'pending',
 };
 
+function snapshotStorageKey(sessionId: string): string {
+  return `mox_clean_bl_issued_${sessionId}`;
+}
+
+function loadIssuedSnapshot(sessionId: string): IssuedActSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(snapshotStorageKey(sessionId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as IssuedActSnapshot;
+    if (parsed && typeof parsed.issuedAt === 'string' && typeof parsed.actText === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveIssuedSnapshot(sessionId: string, snapshot: IssuedActSnapshot): void {
+  try {
+    sessionStorage.setItem(snapshotStorageKey(sessionId), JSON.stringify(snapshot));
+  } catch {
+    // Ignore quota/storage errors
+  }
+}
+
 export function App() {
   const [sessionId] = useState<string>(() => getOrCreateSessionId());
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspect');
@@ -70,7 +96,9 @@ export function App() {
 
   const [blIssuing, setBlIssuing] = useState(false);
   const [blIssueError, setBlIssueError] = useState<string | null>(null);
-  const [issuedSnapshot, setIssuedSnapshot] = useState<IssuedActSnapshot | null>(null);
+  const [issuedSnapshot, setIssuedSnapshot] = useState<IssuedActSnapshot | null>(() =>
+    loadIssuedSnapshot(sessionId),
+  );
 
   const loadBudget = useCallback(async () => {
     try {
@@ -211,8 +239,8 @@ export function App() {
       });
     } catch (err) {
       if (reqId !== customReqSeqRef.current) return;
+      // Preserve the previous verified result and clause status on transient network failure.
       setCustomError(err instanceof Error ? err.message : 'Ошибка запроса к /api/inspect/custom');
-      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'pending' }));
     } finally {
       if (reqId === customReqSeqRef.current) {
         setCustomLoading(false);
@@ -222,23 +250,62 @@ export function App() {
 
   const handleIssueBL = async (
     verdict: 'clean' | 'with_reservations',
-    buildActText: (issuedAt: string) => string,
+    buildActText: (issuedAt: string, canonicalVerdict: 'clean' | 'with_reservations') => string,
   ) => {
     if (blIssuing || issuedSnapshot) return;
     setBlIssuing(true);
     setBlIssueError(null);
     try {
-      await postTelemetryEvent({
+      const resp = await postTelemetryEvent({
         session_id: sessionId,
         event_type: 'bl_issued',
         verdict,
       });
-      const issuedAt = formatMaritimeUtc();
-      setIssuedSnapshot({
-        issuedAt,
-        verdict,
-        actText: buildActText(issuedAt),
-      });
+      const canonicalVerdict = resp.verdict ?? verdict;
+      const issuedAt = resp.created_at
+        ? formatMaritimeUtc(new Date(resp.created_at))
+        : formatMaritimeUtc();
+
+      let nextSnapshot: IssuedActSnapshot;
+      if (resp.already_issued) {
+        const stored = loadIssuedSnapshot(sessionId);
+        if (stored) {
+          nextSnapshot = stored;
+        } else {
+          const serverText = [
+            `АКТ ДОСМОТРА · КОНОСАМЕНТ · МОХ`,
+            `Время фиксации на сервере: ${issuedAt}`,
+            `Канонический вердикт сервера: ${canonicalVerdict === 'clean' ? 'CLEAN ON BOARD · ЧИСТЫЙ' : 'ПРИНЯТ С ОГОВОРКАМИ'}`,
+            'Локальный снимок сессии был очищен; отображены только данные, подтверждённые сервером.',
+          ].join('\n');
+          nextSnapshot = {
+            issuedAt,
+            verdict: canonicalVerdict,
+            clauseStatuses: { ...INITIAL_STATUSES },
+            defectScore: null,
+            customQuestion: '',
+            customAnswer: null,
+            actText: serverText,
+            alreadyIssuedNotice:
+              'Для этой сессии акт уже был выпущен ранее, а локальный снимок очищен. Показаны только данные, подтверждённые сервером.',
+            serverOnly: true,
+          };
+        }
+      } else {
+        nextSnapshot = {
+          issuedAt,
+          verdict: canonicalVerdict,
+          clauseStatuses: { ...clauseStatuses },
+          defectScore,
+          customQuestion,
+          customAnswer: customResult?.answer ?? null,
+          actText: buildActText(issuedAt, canonicalVerdict),
+          alreadyIssuedNotice: null,
+        };
+        saveIssuedSnapshot(sessionId, nextSnapshot);
+      }
+
+      setIssuedSnapshot(nextSnapshot);
       await loadStats();
     } catch (err) {
       setBlIssueError(err instanceof Error ? err.message : 'Ошибка записи в базу');

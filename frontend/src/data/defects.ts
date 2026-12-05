@@ -8,12 +8,12 @@ export const DEFECT_ROUNDS: DefectRound[] = [
     title: '«Ключи от склада в кабине»',
     context: 'Вызов LLM прямо из React без серверного прокси. Нажмите на дефектную строку:',
     codeLines: [
-      { num: 1, code: 'const key = import.meta.env.VITE_LLM_KEY;' },
+      { num: 1, code: 'const k = import.meta.env.VITE_LLM_KEY;' },
       { num: 2, code: '' },
       { num: 3, code: 'export async function ask(q: string) {' },
       { num: 4, code: '  const r = await fetch(LLM_URL, {' },
       { num: 5, code: '    method: "POST",' },
-      { num: 6, code: '    headers: { Authorization: `Bearer ${key}` },' },
+      { num: 6, code: '    headers: { "X-Api-Key": k },' },
       { num: 7, code: '    body: JSON.stringify({ q }),' },
       { num: 8, code: '  });' },
       { num: 9, code: '  return r.json();' },
@@ -57,9 +57,9 @@ export const DEFECT_ROUNDS: DefectRound[] = [
       { num: 1, code: '@app.post("/webhook/payment")' },
       { num: 2, code: 'async def payment(req: Request):' },
       { num: 3, code: '    sig = req.headers.get("X-Signature")' },
-      { num: 4, code: '    event = await req.json()' },
-      { num: 5, code: '    if sig and event["status"] == "paid":' },
-      { num: 6, code: '        await mark_paid(event["order_id"])' },
+      { num: 4, code: '    body = await req.json()' },
+      { num: 5, code: '    if sig and body["paid"] is True:' },
+      { num: 6, code: '        await mark_paid(body["order_id"])' },
       { num: 7, code: '    return {"ok": True}' },
     ],
     defectLine: 5,
@@ -75,7 +75,7 @@ export const DEFECT_ROUNDS: DefectRound[] = [
     title: '«Двойной коносамент»',
     context: 'Списание с автоматическими повторами при таймауте. Нажмите на дефектную строку:',
     codeLines: [
-      { num: 1, code: 'async def charge(order_id: str, sum_: int):' },
+      { num: 1, code: 'async def charge(oid: str, sum_: int):' },
       { num: 2, code: '    for i in range(3):' },
       { num: 3, code: '        try:' },
       { num: 4, code: '            return await psp.charge(' },
@@ -89,7 +89,7 @@ export const DEFECT_ROUNDS: DefectRound[] = [
     aiTrapReason:
       'Строка 6: ключ идемпотентности генерируется заново на каждой попытке. Если платёж прошёл, а ответ не дошёл из-за таймаута, повтор спишет деньги второй раз.',
     controlFix:
-      'Вычислить один детерминированный ключ до цикла: f"charge:{order_id}".',
+      'Вычислить один детерминированный ключ до цикла: f"charge:{oid}".',
   },
   {
     id: 'def-5-budget-fail-open',

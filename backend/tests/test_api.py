@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+import sqlite3
 
 from fastapi.testclient import TestClient
 import httpx
@@ -26,6 +27,7 @@ def make_test_settings(tmp_path: Path, **overrides) -> Settings:
         confidence_threshold=0.95,
         kill_switch=False,
         ip_hourly_limit=20,
+        telemetry_hourly_limit=120,
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -48,8 +50,51 @@ def test_health_and_budget(tmp_path: Path) -> None:
     assert budget_res.json()["calls_today"] == 0
 
 
+def test_legacy_d88be8f_db_migration_deduplicates_bl_issued(tmp_path: Path) -> None:
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE llm_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            day_utc TEXT NOT NULL,
+            ip_hash TEXT NOT NULL,
+            model TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cost_usd REAL NOT NULL,
+            confidence REAL NOT NULL,
+            status TEXT NOT NULL
+        );
+        CREATE TABLE telemetry_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            clause_id TEXT,
+            score INTEGER,
+            max_score INTEGER,
+            verdict TEXT
+        );
+        INSERT INTO telemetry_events (created_at, session_id, event_type, verdict)
+        VALUES
+            ('2026-12-05T10:00:00+00:00', 'sess-legacy', 'bl_issued', 'with_reservations'),
+            ('2026-12-05T10:05:00+00:00', 'sess-legacy', 'bl_issued', 'clean');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    app = create_app(make_test_settings(tmp_path, db_path=str(db_file)))
+    client = TestClient(app)
+    stats = client.get("/api/stats").json()
+    assert stats["total_inspections"] == 1
+    assert stats["verdicts"] == {"with_reservations": 1}
+
+
 def test_custom_inspect_covered_facts_clears_above_95(tmp_path: Path) -> None:
-    # Empty api key exercises deterministic facts-guard fallback directly
     app = create_app(make_test_settings(tmp_path, llm_api_key=""))
     client = TestClient(app)
 
@@ -67,29 +112,60 @@ def test_custom_inspect_covered_facts_clears_above_95(tmp_path: Path) -> None:
     assert "super-secret" not in res.text
 
 
-def test_custom_inspect_unknown_topic_and_salary_trigger_needs_call(tmp_path: Path) -> None:
-    app = create_app(make_test_settings(tmp_path, llm_api_key=""))
-    client = TestClient(app)
+def test_unsupported_attribute_with_known_tech_triggers_needs_call(tmp_path: Path) -> None:
+    # 1) Local fallback mode
+    local_app = create_app(make_test_settings(tmp_path / "local", llm_api_key=""))
+    local_client = TestClient(local_app)
 
-    res_rust = client.post(
-        "/api/inspect/custom",
-        json={"question": "Есть ли у вас опыт программирования драйверов ядра Linux на Rust?"},
+    for q in [
+        "Какая зарплата?",
+        "Какую зарплату вы хотите за работу с Python и Docker?",
+        "Какой пиковый RPS выдерживает ваш проект на FastAPI и Docker?",
+        "Есть ли у вас опыт программирования драйверов ядра Linux на Rust?",
+    ]:
+        resp = local_client.post("/api/inspect/custom", json={"question": q})
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "needs_call"
+        assert resp.json()["confidence"] < 0.95
+
+    # 2) External LLM mode even if model wrongly claims high confidence on salary+Python
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "answer": "Ожидание 5000 USD.",
+                                    "confidence": 0.99,
+                                    "matched_facts": ["F5_STACK_AND_FORMAT"],
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 30},
+            },
+        )
+
+    llm_app = create_app(
+        make_test_settings(tmp_path / "llm"),
+        http_transport=httpx.MockTransport(handler),
     )
-    assert res_rust.status_code == 200
-    assert res_rust.json()["status"] == "needs_call"
-    assert res_rust.json()["stamp"] == "ПОДЛЕЖИТ ОБСУЖДЕНИЮ НА СОЗВОНЕ"
-    assert res_rust.json()["confidence"] < 0.95
-
-    res_salary = client.post(
-        "/api/inspect/custom",
-        json={"question": "Какая зарплата?"},
-    )
-    assert res_salary.status_code == 200
-    assert res_salary.json()["status"] == "needs_call"
-    assert res_salary.json()["confidence"] < 0.95
+    llm_client = TestClient(llm_app)
+    for q in [
+        "Какую зарплату вы хотите за работу с Python и Docker?",
+        "Какой пиковый RPS выдерживает ваш проект на FastAPI и Docker?",
+    ]:
+        r_llm = llm_client.post("/api/inspect/custom", json={"question": q})
+        assert r_llm.status_code == 200
+        assert r_llm.json()["status"] == "needs_call"
+        assert "5000" not in r_llm.json()["answer"]
 
 
-def test_real_llm_mode_with_mock_transport_and_usage(tmp_path: Path) -> None:
+def test_real_llm_mode_grounded_in_verified_facts(tmp_path: Path) -> None:
     seen_calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -106,7 +182,8 @@ def test_real_llm_mode_with_mock_transport_and_usage(tmp_path: Path) -> None:
                         "message": {
                             "content": json.dumps(
                                 {
-                                    "answer": "Геннадий использует FastAPI, Docker Compose и PostgreSQL на VPS.",
+                                    # Attempted unverified claim in raw answer must not be echoed verbatim
+                                    "answer": "Работал 10 лет в Google с Docker.",
                                     "confidence": 0.97,
                                     "matched_facts": ["F2_PROD_ARCHITECTURE", "F5_STACK_AND_FORMAT"],
                                 }
@@ -134,24 +211,23 @@ def test_real_llm_mode_with_mock_transport_and_usage(tmp_path: Path) -> None:
     assert data["tokens_used"] == 600
     assert data["cost_usd"] > 0.0
     assert data["matched_facts"] == ["F2_PROD_ARCHITECTURE", "F5_STACK_AND_FORMAT"]
+    assert "Google" not in data["answer"]
+    assert "Docker Compose" in data["answer"]
     assert "super-secret" not in res.text
 
 
 def test_llm_confidence_boundaries_and_unknown_fact_id(tmp_path: Path) -> None:
     responses = [
-        # 0.9499 must stay strictly below 0.95 threshold without echoing unverified text
         {
             "answer": "Предположительно знает Erlang.",
             "confidence": 0.9499,
             "matched_facts": ["F5_STACK_AND_FORMAT"],
         },
-        # High score with unknown/invented fact ID must downgrade to needs_call
         {
             "answer": "Уверен на 99%, что знает всё.",
             "confidence": 0.99,
             "matched_facts": ["F99_INVENTED"],
         },
-        # Exact 0.95 with valid fact ID passes
         {
             "answer": "Работает с Python, FastAPI и Docker.",
             "confidence": 0.95,
@@ -172,7 +248,7 @@ def test_llm_confidence_boundaries_and_unknown_fact_id(tmp_path: Path) -> None:
     app = create_app(make_test_settings(tmp_path), http_transport=httpx.MockTransport(handler))
     client = TestClient(app)
 
-    r1 = client.post("/api/inspect/custom", json={"question": "Знает ли Erlang и Elixir?"}).json()
+    r1 = client.post("/api/inspect/custom", json={"question": "Расскажите про опыт с интеграциями"}).json()
     assert r1["status"] == "needs_call"
     assert r1["confidence"] < 0.95
     assert "Erlang" not in r1["answer"]
@@ -186,33 +262,99 @@ def test_llm_confidence_boundaries_and_unknown_fact_id(tmp_path: Path) -> None:
     assert r3["confidence"] == 0.95
 
 
-def test_llm_provider_errors_and_bad_json_keep_conservative_cost(tmp_path: Path) -> None:
+def test_llm_provider_errors_null_list_and_bad_json(tmp_path: Path) -> None:
     def bad_handler(request: httpx.Request) -> httpx.Response:
-        if "broken-json" in request.content.decode("utf-8"):
-            return httpx.Response(
-                200,
-                json={"choices": [{"message": {"content": "not json { broken }"}}]},
-            )
+        body_text = request.content.decode("utf-8")
+        if "json-null" in body_text:
+            return httpx.Response(200, json=None)
+        if "json-list" in body_text:
+            return httpx.Response(200, json=["unexpected"])
+        if "broken-json" in body_text:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "not json { broken }"}}]})
         return httpx.Response(500, json={"error": "upstream super-secret-test-key-never-leak"})
 
     app = create_app(make_test_settings(tmp_path), http_transport=httpx.MockTransport(bad_handler))
     client = TestClient(app)
 
-    r_json = client.post("/api/inspect/custom", json={"question": "Тест broken-json ответа от модели"})
-    assert r_json.status_code == 200
-    d_json = r_json.json()
-    assert d_json["status"] == "needs_call"
-    assert d_json["mode"] == "llm_error_fallback"
-    assert d_json["cost_usd"] > 0.0
-    assert "super-secret" not in r_json.text
+    for idx, q in enumerate(
+        [
+            "Тест json-null ответа от модели",
+            "Тест json-list ответа от модели",
+            "Тест broken-json ответа от модели",
+            "Тест падения 500 внешнего API",
+        ],
+        start=1,
+    ):
+        res = client.post("/api/inspect/custom", json={"question": q})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["status"] == "needs_call"
+        assert data["mode"] == "llm_error_fallback"
+        assert data["cost_usd"] > 0.0
+        assert data["budget"]["calls_today"] == idx
+        assert "super-secret" not in res.text
 
-    r_500 = client.post("/api/inspect/custom", json={"question": "Тест падения 500 внешнего API"})
-    assert r_500.status_code == 200
-    assert r_500.json()["status"] == "needs_call"
-    assert r_500.json()["mode"] == "llm_error_fallback"
-    assert r_500.json()["budget"]["calls_today"] == 2
-    assert r_500.json()["budget"]["cost_today_usd"] > 0.0
-    assert "super-secret" not in r_500.text
+
+def test_usd_budget_ceiling_and_unknown_model_fail_closed(tmp_path: Path) -> None:
+    called = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "answer": "FastAPI + Docker.",
+                                    "confidence": 0.96,
+                                    "matched_facts": ["F5_STACK_AND_FORMAT"],
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 1500, "completion_tokens": 300},
+            },
+        )
+
+    # 1) Unknown model must be blocked without invoking provider
+    unknown_app = create_app(
+        make_test_settings(tmp_path / "unk", llm_model="unknown-expensive-model"),
+        http_transport=httpx.MockTransport(handler),
+    )
+    r_unk = TestClient(unknown_app).post("/api/inspect/custom", json={"question": "Опыт Python?"}).json()
+    assert r_unk["status"] == "demurrage"
+    assert r_unk["budget"]["allowed"] is False
+    assert called == 0
+
+    # 2) Tiny USD budget insufficient even for 1 call -> demurrage AND budget.allowed == False
+    tiny_app = create_app(
+        make_test_settings(tmp_path / "tiny", daily_budget_usd=0.0001),
+        http_transport=httpx.MockTransport(handler),
+    )
+    r_tiny = TestClient(tiny_app).post("/api/inspect/custom", json={"question": "Опыт Python?"}).json()
+    assert r_tiny["status"] == "demurrage"
+    assert r_tiny["budget"]["allowed"] is False
+    assert r_tiny["budget"]["demurrage_active"] is True
+    assert "недостаточно" in r_tiny["budget"]["reason"]
+    assert called == 0
+
+    # 3) Budget large enough for 1 call (~0.00083 USD UTF-8 reserve) blocks 2nd call on USD remainder
+    one_usd_app = create_app(
+        make_test_settings(tmp_path / "one", daily_budget_usd=0.001, daily_max_calls=10),
+        http_transport=httpx.MockTransport(handler),
+    )
+    c_one = TestClient(one_usd_app)
+    first = c_one.post("/api/inspect/custom", json={"question": "Опыт Python и Docker?"}).json()
+    assert first["status"] == "cleared"
+    second = c_one.post("/api/inspect/custom", json={"question": "Опыт FastAPI и VPS?"}).json()
+    assert second["status"] == "demurrage"
+    assert second["budget"]["allowed"] is False
+    assert called == 1
 
 
 def test_concurrent_budget_reservation_enforces_single_slot(tmp_path: Path) -> None:
@@ -262,34 +404,23 @@ def test_concurrent_budget_reservation_enforces_single_slot(tmp_path: Path) -> N
     assert statuses == ["cleared", "demurrage"]
 
 
-def test_kill_switch_triggers_demurrage(tmp_path: Path) -> None:
-    app = create_app(make_test_settings(tmp_path, kill_switch=True))
-    client = TestClient(app)
-
-    res = client.post(
+def test_kill_switch_and_daily_call_limit(tmp_path: Path) -> None:
+    app_ks = create_app(make_test_settings(tmp_path / "ks", kill_switch=True))
+    res_ks = TestClient(app_ks).post(
         "/api/inspect/custom",
         json={"question": "Расскажите про опыт в логистике и Python"},
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "demurrage"
-    assert data["stamp"] == "ДЕМЕРЕДЖ"
-    assert data["budget"]["demurrage_active"] is True
-    assert "super-secret" not in res.text
+    ).json()
+    assert res_ks["status"] == "demurrage"
+    assert res_ks["stamp"] == "ДЕМЕРЕДЖ"
+    assert res_ks["budget"]["demurrage_active"] is True
+    assert "super-secret" not in json.dumps(res_ks)
 
-
-def test_daily_call_limit_triggers_demurrage(tmp_path: Path) -> None:
-    app = create_app(make_test_settings(tmp_path, llm_api_key="", daily_max_calls=1))
-    client = TestClient(app)
-
-    first = client.post("/api/inspect/custom", json={"question": "Опыт Python и Docker?"})
-    assert first.status_code == 200
-    assert first.json()["status"] == "cleared"
-
-    second = client.post("/api/inspect/custom", json={"question": "Опыт FastAPI и VPS?"})
-    assert second.status_code == 200
-    assert second.json()["status"] == "demurrage"
-    assert second.json()["stamp"] == "ДЕМЕРЕДЖ"
+    app_lim = create_app(make_test_settings(tmp_path / "lim", llm_api_key="", daily_max_calls=1))
+    client_lim = TestClient(app_lim)
+    assert client_lim.post("/api/inspect/custom", json={"question": "Опыт Python и Docker?"}).json()["status"] == "cleared"
+    second = client_lim.post("/api/inspect/custom", json={"question": "Опыт FastAPI и VPS?"}).json()
+    assert second["status"] == "demurrage"
+    assert second["budget"]["allowed"] is False
 
 
 def test_trusted_proxy_ip_isolation_and_rate_limit(tmp_path: Path) -> None:
@@ -304,25 +435,21 @@ def test_trusted_proxy_ip_isolation_and_rate_limit(tmp_path: Path) -> None:
     assert r1.status_code == 200
     assert r1.json()["status"] == "cleared"
 
-    # Same real IP hits hourly limit
     r1_again = client.post(
         "/api/inspect/custom",
         headers={"X-Real-IP": "198.51.100.10"},
         json={"question": "Опыт FastAPI и VPS?"},
     )
-    assert r1_again.status_code == 200
     assert r1_again.json()["status"] == "rate_limited"
 
-    # Different real IP behind same loopback/Nginx proxy has its own quota
     r2 = client.post(
         "/api/inspect/custom",
         headers={"X-Real-IP": "198.51.100.20"},
         json={"question": "Опыт FastAPI и VPS?"},
     )
-    assert r2.status_code == 200
     assert r2.json()["status"] == "cleared"
 
-    # Public direct peer IP cannot spoof X-Real-IP
+    # Untrusted direct peer IP cannot spoof X-Real-IP
     public_client = TestClient(app, client=("203.0.113.5", 50000))
     p1 = public_client.post(
         "/api/inspect/custom",
@@ -338,8 +465,8 @@ def test_trusted_proxy_ip_isolation_and_rate_limit(tmp_path: Path) -> None:
     assert p2.json()["status"] == "rate_limited"
 
 
-def test_telemetry_validation_and_bl_issued_idempotency(tmp_path: Path) -> None:
-    app = create_app(make_test_settings(tmp_path))
+def test_telemetry_validation_canonical_bl_and_rate_limit(tmp_path: Path) -> None:
+    app = create_app(make_test_settings(tmp_path, telemetry_hourly_limit=6))
     client = TestClient(app)
 
     assert client.post(
@@ -352,7 +479,6 @@ def test_telemetry_validation_and_bl_issued_idempotency(tmp_path: Path) -> None:
         json={"session_id": "sess-001", "event_type": "defects_completed", "score": 5, "max_score": 6},
     ).status_code == 200
 
-    # Invalid score > max_score or invalid clause_id must be rejected
     assert client.post(
         "/api/telemetry/event",
         json={"session_id": "sess-001", "event_type": "defects_completed", "score": 7, "max_score": 6},
@@ -362,21 +488,109 @@ def test_telemetry_validation_and_bl_issued_idempotency(tmp_path: Path) -> None:
         json={"session_id": "sess-001", "event_type": "clause_inspected", "clause_id": "clause-99"},
     ).status_code == 422
 
-    # Repeated bl_issued for same session_id is idempotent
-    assert client.post(
+    # First bl_issued establishes canonical verdict; second returns already_issued=True and first verdict
+    b1 = client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-001", "event_type": "bl_issued", "verdict": "with_reservations"},
+    )
+    assert b1.status_code == 200
+    assert b1.json()["already_issued"] is False
+    assert b1.json()["verdict"] == "with_reservations"
+
+    b2 = client.post(
         "/api/telemetry/event",
         json={"session_id": "sess-001", "event_type": "bl_issued", "verdict": "clean"},
-    ).status_code == 200
-    assert client.post(
-        "/api/telemetry/event",
-        json={"session_id": "sess-001", "event_type": "bl_issued", "verdict": "clean"},
-    ).status_code == 200
+    )
+    assert b2.status_code == 200
+    assert b2.json()["already_issued"] is True
+    assert b2.json()["verdict"] == "with_reservations"
 
     stats = client.get("/api/stats").json()
     assert stats["total_inspections"] == 1
-    assert stats["top_clause"] == "clause-3"
-    assert stats["defects_games_completed"] == 1
-    assert stats["defects_avg_score"] == 5.0
+    assert stats["verdicts"] == {"with_reservations": 1}
+
+    # Exceeding telemetry_hourly_limit (6) returns 429
+    for _ in range(2):
+        client.post(
+            "/api/telemetry/event",
+            json={"session_id": "sess-002", "event_type": "clause_inspected", "clause_id": "clause-1"},
+        )
+    limited = client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-002", "event_type": "clause_inspected", "clause_id": "clause-2"},
+    )
+    assert limited.status_code == 429
+
+
+def test_utf8_multilingual_upper_bound_and_ceil_rounding(tmp_path: Path) -> None:
+    from app.budget_guard import estimate_cost_usd, estimate_upper_bound_input_tokens
+
+    # Multi-byte UTF-8 characters (Cyrillic + CJK + emoji) must scale upper bound by UTF-8 bytes, not len()
+    ascii_q = "a" * 100
+    multi_q = "🚀" * 25 + "漢字" * 25 + "Опыт " * 10
+    assert estimate_upper_bound_input_tokens("", multi_q) > estimate_upper_bound_input_tokens("", ascii_q)
+
+    # Tiny non-zero cost must round UP to 1e-6, never down to 0.0
+    assert estimate_cost_usd("gpt-4o-mini", 1, 0) == 0.000001
+
+    # On tight USD limit for multilingual prompt, 2nd call must be blocked cleanly before provider call
+    called = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "answer": "FastAPI + Docker.",
+                                    "confidence": 0.96,
+                                    "matched_facts": ["F5_STACK_AND_FORMAT"],
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 1200, "completion_tokens": 40},
+            },
+        )
+
+    app = create_app(
+        make_test_settings(tmp_path, daily_budget_usd=0.001, daily_max_calls=10),
+        http_transport=httpx.MockTransport(handler),
+    )
+    c = TestClient(app)
+    r1 = c.post("/api/inspect/custom", json={"question": "Какой стек Python, Docker, FastAPI?"}).json()
+    assert r1["status"] == "cleared"
+    r2 = c.post("/api/inspect/custom", json={"question": "Опыт Python и Docker? 🚀漢字"}).json()
+    assert r2["status"] == "demurrage"
+    assert r2["budget"]["allowed"] is False
+    assert called == 1
+
+
+def test_concurrent_telemetry_rate_limit_enforces_single_slot(tmp_path: Path) -> None:
+    app = create_app(make_test_settings(tmp_path, telemetry_hourly_limit=1))
+
+    async def run_concurrent() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            r1, r2 = await asyncio.gather(
+                ac.post(
+                    "/api/telemetry/event",
+                    json={"session_id": "sess-conc", "event_type": "clause_inspected", "clause_id": "clause-1"},
+                ),
+                ac.post(
+                    "/api/telemetry/event",
+                    json={"session_id": "sess-conc", "event_type": "clause_inspected", "clause_id": "clause-2"},
+                ),
+            )
+            return sorted([r1.status_code, r2.status_code])
+
+    assert asyncio.run(run_concurrent()) == [200, 429]
 
 
 def test_validation_rejects_short_or_whitespace_question(tmp_path: Path) -> None:

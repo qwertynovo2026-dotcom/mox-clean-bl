@@ -1,10 +1,10 @@
 """SQLite persistence layer for Budget Guard logs and anonymous inspection telemetry."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
-from typing import Iterator
+from typing import Any, Iterator
 
 
 def utc_now_iso() -> str:
@@ -16,7 +16,7 @@ def utc_today_str() -> str:
 
 
 class Storage:
-    """Thread-safe lightweight SQLite wrapper with WAL and atomic reservation."""
+    """Thread-safe lightweight SQLite wrapper with WAL, safe migration, and atomic reservation."""
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
@@ -71,6 +71,31 @@ class Storage:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_telemetry_type ON telemetry_events(event_type);
+
+                CREATE TABLE IF NOT EXISTS telemetry_rate_limits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    ip_hash TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_telemetry_rl_ip ON telemetry_rate_limits(ip_hash, created_at);
+                """
+            )
+            # Deduplicate any legacy bl_issued duplicates from d88be8f before creating unique index.
+            conn.execute(
+                """
+                DELETE FROM telemetry_events
+                WHERE event_type = 'bl_issued'
+                  AND id NOT IN (
+                    SELECT MIN(id)
+                    FROM telemetry_events
+                    WHERE event_type = 'bl_issued'
+                    GROUP BY session_id
+                  );
+                """
+            )
+            conn.execute(
+                """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_bl_unique
                     ON telemetry_events(session_id)
                     WHERE event_type = 'bl_issued';
@@ -100,18 +125,6 @@ class Storage:
         with self._connect() as conn:
             return self._query_daily_usage(conn, day)
 
-    def count_recent_ip_calls(self, ip_hash: str, since_iso: str) -> int:
-        with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM llm_calls
-                WHERE ip_hash = ? AND created_at >= ?
-                """,
-                (ip_hash, since_iso),
-            ).fetchone()
-            return int(row["cnt"])
-
     def reserve_llm_call(
         self,
         *,
@@ -130,7 +143,6 @@ class Storage:
         """
         Atomically check IP rate limit + Budget Guard and reserve a slot in llm_calls
         using BEGIN IMMEDIATE so concurrent requests cannot overspend limits.
-        Returns (gate_status, reserved_row_id, usage_dict).
         """
         day = utc_today_str()
         conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
@@ -242,8 +254,36 @@ class Storage:
         score: int | None = None,
         max_score: int | None = None,
         verdict: str | None = None,
-    ) -> bool:
-        with self._connect() as conn:
+        ip_hash: str | None = None,
+        telemetry_hourly_limit: int = 120,
+    ) -> tuple[str, dict[str, Any]]:
+        one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            if ip_hash:
+                cnt_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM telemetry_rate_limits
+                    WHERE ip_hash = ? AND created_at >= ?
+                    """,
+                    (ip_hash, one_hour_ago),
+                ).fetchone()
+                if int(cnt_row["cnt"]) >= telemetry_hourly_limit:
+                    conn.execute("ROLLBACK;")
+                    return "rate_limited", {}
+
+                conn.execute(
+                    """
+                    INSERT INTO telemetry_rate_limits (created_at, ip_hash)
+                    VALUES (?, ?)
+                    """,
+                    (utc_now_iso(), ip_hash),
+                )
+
             if event_type == "bl_issued":
                 cur = conn.execute(
                     """
@@ -253,7 +293,21 @@ class Storage:
                     """,
                     (utc_now_iso(), session_id, event_type, clause_id, score, max_score, verdict),
                 )
-                return cur.rowcount > 0
+                row = conn.execute(
+                    """
+                    SELECT verdict, created_at
+                    FROM telemetry_events
+                    WHERE session_id = ? AND event_type = 'bl_issued'
+                    LIMIT 1
+                    """,
+                    (session_id,),
+                ).fetchone()
+                conn.execute("COMMIT;")
+                return "ok", {
+                    "already_issued": cur.rowcount == 0,
+                    "verdict": str(row["verdict"]) if row else verdict,
+                    "created_at": str(row["created_at"]) if row else utc_now_iso(),
+                }
 
             conn.execute(
                 """
@@ -263,7 +317,16 @@ class Storage:
                 """,
                 (utc_now_iso(), session_id, event_type, clause_id, score, max_score, verdict),
             )
-            return True
+            conn.execute("COMMIT;")
+            return "ok", {"already_issued": False}
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
 
     def get_stats(self) -> dict:
         with self._connect() as conn:

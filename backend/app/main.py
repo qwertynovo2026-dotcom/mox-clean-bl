@@ -2,6 +2,7 @@
 
 import asyncio
 import ipaddress
+import os
 import sqlite3
 from typing import Annotated, Literal
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.budget_guard import check_budget
 from app.config import Settings, load_settings
-from app.inspector_ai import inspect_custom_objection
+from app.inspector_ai import hash_ip, inspect_custom_objection
 from app.storage import Storage
 
 
@@ -79,6 +80,9 @@ class CustomInspectResponse(BaseModel):
 
 class TelemetryResponse(BaseModel):
     ok: bool
+    already_issued: bool = False
+    verdict: Literal["clean", "with_reservations"] | None = None
+    created_at: str | None = None
 
 
 class StatsResponse(BaseModel):
@@ -92,14 +96,20 @@ class StatsResponse(BaseModel):
     verdicts: dict[str, int]
 
 
-TRUSTED_PROXY_NETS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-)
+DEFAULT_TRUSTED_PROXY_CIDRS = "127.0.0.0/8,172.16.0.0/12,::1/128"
+
+
+def _load_trusted_proxy_nets() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    raw = os.getenv("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXY_CIDRS)
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in raw.split(","):
+        cleaned = item.strip()
+        if cleaned:
+            nets.append(ipaddress.ip_network(cleaned, strict=False))
+    return tuple(nets)
+
+
+TRUSTED_PROXY_NETS = _load_trusted_proxy_nets()
 
 
 def _is_trusted_proxy(peer_ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -113,7 +123,7 @@ def _extract_client_ip(request: Request) -> str:
     except ValueError:
         return peer_host
 
-    # Trust X-Real-IP only when direct peer is loopback or private Docker/local proxy network.
+    # Trust X-Real-IP only when direct peer is a configured trusted reverse proxy (e.g. Nginx container).
     if _is_trusted_proxy(peer_ip):
         real_ip_header = request.headers.get("X-Real-IP", "").strip()
         if real_ip_header:
@@ -184,8 +194,10 @@ def create_app(
         )
 
     @app.post("/api/telemetry/event", response_model=TelemetryResponse)
-    async def post_telemetry(payload: TelemetryEventRequest) -> dict:
-        await asyncio.to_thread(
+    async def post_telemetry(payload: TelemetryEventRequest, request: Request) -> JSONResponse | dict:
+        client_ip = _extract_client_ip(request)
+        ip_h = hash_ip(client_ip)
+        status, meta = await asyncio.to_thread(
             app.state.storage.record_event,
             session_id=payload.session_id,
             event_type=payload.event_type,
@@ -193,8 +205,20 @@ def create_app(
             score=payload.score,
             max_score=payload.max_score,
             verdict=payload.verdict,
+            ip_hash=ip_h,
+            telemetry_hourly_limit=app.state.settings.telemetry_hourly_limit,
         )
-        return {"ok": True}
+        if status == "rate_limited":
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Слишком много событий телеметрии за последний час."},
+            )
+        return {
+            "ok": True,
+            "already_issued": bool(meta.get("already_issued", False)),
+            "verdict": meta.get("verdict"),
+            "created_at": meta.get("created_at"),
+        }
 
     @app.get("/api/stats", response_model=StatsResponse)
     async def get_stats() -> dict:

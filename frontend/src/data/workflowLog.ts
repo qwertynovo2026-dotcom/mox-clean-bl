@@ -75,20 +75,20 @@ export const WORKLOG_STAGES: WorklogStage[] = [
     verification: 'tsc -b && vite build, pytest, docker compose config -q, браузерный прогон 1280×800 и 375×812.',
   },
   {
-    stage: 'Этап 4 · Кросс-аудит, фиксы P0/P1 и Docker Compose',
+    stage: 'Этап 4 · Многораундовый аудит (ChatGPT + Codex), фиксы и Docker',
     date: '05.12.2026',
-    duration: '~1.5 ч',
-    tools: 'ChatGPT (аудит), Antigravity, pytest (MockTransport), Docker Compose',
-    status: 'active',
+    duration: '~2.5 ч',
+    tools: 'ChatGPT + Codex (3 раунда аудита), Antigravity, pytest (MockTransport), Docker Compose',
+    status: 'done',
     summary:
-      'Проведён независимый аудит ревизии d88be8f, собраны контейнеры в Docker Compose и закрыты 3 P0 и ключевые P1 в бэкенде и React UI.',
+      'Проведены три последовательных независимых аудита (по ревизии d88be8f, ed0de51 и итоговому diff), устранены замечания по безопасности, учёту бюджета, порогу 95% и сохранности акта.',
     humanVsAi:
-      'Человек запустил внешний аудит и отобрал фиксы без оверинжиниринга; агент подтвердил баги по коду, реализовал исправления и добавил тесты с MockTransport.',
+      'Человек провёл внешний аудит в ChatGPT и Codex и отфильтровал лишний оверинжиниринг; агент воспроизвёл дефекты, реализовал фиксы и закрепил их автотестами.',
     realFixes: [
-      'Исправлен скрытый KeyError в SYSTEM_PROMPT_TEMPLATE.format() — вызов LLM теперь доходит до провайдера и покрыт MockTransport-тестом.',
-      'Закрыто ложное снятие оговорки по 1 ключевому слову («Какая зарплата?»), введена валидация VALID_FACT_IDS и атомарное резервирование бюджета в SQLite (BEGIN IMMEDIATE).',
-      'Исправлены доверие X-Real-IP за Nginx, идемпотентность bl_issued, гонка в Оговорке №5, сброс игры дефектов и fallback буфера обмена.',
+      'Исправлены KeyError в промпте LLM, валидация ответа (null/list/ID фактов), заземление cleared через положительный allowlist основ и сборку ответа из подтверждённых блоков CANDIDATE_FACTS.',
+      'Внедрены верхний резерв входных токенов по UTF-8 байтам с округлением USD вверх (_ceil_usd_6), проверка известных тарифов моделей и атомарное резервирование (BEGIN IMMEDIATE) для LLM и телеметрии.',
+      'Добавлены дедупликация legacy bl_issued до создания UNIQUE INDEX, сохранение полного снимка акта в sessionStorage между перезагрузками, доверие X-Real-IP за прокси и правка каскада CSS на 375px.',
     ],
-    verification: 'Расширенный pytest, npm run build и пересборка Docker Compose.',
+    verification: 'Полный прогон pytest (16 тестов с MockTransport, миграцией и конкурентностью), npm run build, docker compose up -d --build и проверка перезагрузки в браузере.',
   },
 ];

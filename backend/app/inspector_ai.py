@@ -16,10 +16,18 @@ from app.budget_guard import (
     estimate_cost_usd,
     estimate_reserve_cost_usd,
     estimate_tokens,
+    estimate_upper_bound_input_tokens,
     evaluate_budget_snapshot,
+    is_known_paid_model,
 )
 from app.config import Settings
-from app.facts_kb import VALID_FACT_IDS, build_facts_prompt_block, match_facts_deterministically
+from app.facts_kb import (
+    VALID_FACT_IDS,
+    build_facts_prompt_block,
+    compose_verified_answer,
+    is_question_covered_by_facts,
+    match_facts_deterministically,
+)
 from app.storage import Storage
 
 SYSTEM_PROMPT_TEMPLATE = """Ты — проверяющий инспекторский модуль на сайте-коносаменте кандидата Геннадия Шендеровского для студии MOX.
@@ -29,7 +37,7 @@ SYSTEM_PROMPT_TEMPLATE = """Ты — проверяющий инспекторс
 1. Ничего не выдумывай, не приукрашивай и не приписывай опыт, которого нет в фактах.
 2. Отвечай кратко, по-деловому на русском языке (2-4 предложения).
 3. Оцени свою уверенность (confidence от 0.0 до 1.0), что ответ полностью опирается на факты ниже.
-   Если вопрос требует данных, которых нет в фактах (например: знание редкого фреймворка, личные предпочтения, тестовые сроки, детали, которых нет в базе), ставь confidence ниже 0.90 и прямо напиши, что это нужно обсудить на созвоне.
+   Если вопрос требует данных, которых нет в фактах (например: знание редкого фреймворка, личные предпочтения, зарплата, тестовые сроки, детали, которых нет в базе), ставь confidence ниже 0.90.
 4. Верни СТРОГО валидный JSON без markdown-обёрток вида:
    {"answer": "...", "confidence": 0.96, "matched_facts": ["F1_EXPERIENCE_HONESTY"]}
 
@@ -78,7 +86,6 @@ def _extract_json_payload(raw_text: str) -> tuple[str, float, list[str]]:
 
 
 def _build_system_prompt() -> str:
-    # Use literal replacement so JSON braces inside SYSTEM_PROMPT_TEMPLATE never raise KeyError.
     return SYSTEM_PROMPT_TEMPLATE.replace("{facts}", build_facts_prompt_block())
 
 
@@ -112,11 +119,19 @@ async def _call_llm_api(
         response.raise_for_status()
         body = response.json()
 
+    if not isinstance(body, dict):
+        raise ValueError("LLM response body must be a JSON object")
+
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
         raise ValueError("LLM response missing choices")
-    message = choices[0].get("message") if isinstance(choices[0], dict) else None
-    content = message.get("content") if isinstance(message, dict) else None
+    first_choice = choices[0]
+    if not isinstance(first_choice, dict):
+        raise ValueError("LLM choice must be an object")
+    message = first_choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("LLM message must be an object")
+    content = message.get("content")
     if not isinstance(content, str) or not content.strip():
         raise ValueError("LLM response missing message content")
 
@@ -129,22 +144,28 @@ async def _call_llm_api(
     in_tokens = (
         int(raw_in)
         if isinstance(raw_in, int) and not isinstance(raw_in, bool) and raw_in >= 0
-        else estimate_tokens(system_prompt + question)
+        else estimate_upper_bound_input_tokens(system_prompt, question)
     )
     out_tokens = (
         int(raw_out)
         if isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out >= 0
-        else estimate_tokens(content)
+        else MAX_OUTPUT_TOKENS
     )
     return answer, confidence, matched_facts, in_tokens, out_tokens
 
 
-def _snapshot_from_usage(settings: Settings, usage: dict[str, float | int]) -> BudgetSnapshot:
+def _snapshot_from_usage(
+    settings: Settings,
+    usage: dict[str, float | int],
+    *,
+    pending_cost_usd: float = 0.0,
+) -> BudgetSnapshot:
     return evaluate_budget_snapshot(
         settings,
         calls_today=int(usage["calls_today"]),
         tokens_today=int(usage["tokens_today"]),
         cost_today=float(usage["cost_today_usd"]),
+        pending_cost_usd=pending_cost_usd,
     )
 
 
@@ -161,8 +182,31 @@ async def inspect_custom_objection(
     one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
 
     has_real_key = bool(settings.llm_api_key and settings.llm_api_key != "your_api_key_here")
+    if has_real_key and not is_known_paid_model(settings.llm_model):
+        current_budget = await asyncio.to_thread(check_budget, settings, storage)
+        snap = current_budget.to_dict()
+        snap["allowed"] = False
+        snap["demurrage_active"] = True
+        snap["reason"] = f"Модель {settings.llm_model!r} отсутствует в таблице тарифов Budget Guard."
+        return {
+            "status": "demurrage",
+            "stamp": "ДЕМЕРЕДЖ",
+            "stamp_sub": "заблокирован платный вызов модели без утверждённого тарифа",
+            "answer": snap["reason"],
+            "confidence": 0.0,
+            "matched_facts": [],
+            "tokens_used": 0,
+            "cost_usd": 0.0,
+            "mode": "budget_guard",
+            "budget": snap,
+        }
+
     system_prompt = _build_system_prompt() if has_real_key else ""
-    reserve_in_tokens = estimate_tokens(system_prompt + question) if has_real_key else estimate_tokens(question)
+    reserve_in_tokens = (
+        estimate_upper_bound_input_tokens(system_prompt, question)
+        if has_real_key
+        else estimate_tokens(question)
+    )
     reserve_out_tokens = MAX_OUTPUT_TOKENS if has_real_key else 0
     reserve_model = settings.llm_model if has_real_key else "local-facts-guard"
     reserve_mode = "llm" if has_real_key else "facts_guard_fallback"
@@ -187,9 +231,8 @@ async def inspect_custom_objection(
         reserve_cost_usd=reserve_cost,
     )
 
-    budget_snap = _snapshot_from_usage(settings, usage_snapshot)
-
     if gate_status == "rate_limited":
+        budget_snap = _snapshot_from_usage(settings, usage_snapshot)
         return {
             "status": "rate_limited",
             "stamp": "ДЕМЕРЕДЖ",
@@ -204,6 +247,7 @@ async def inspect_custom_objection(
         }
 
     if gate_status == "demurrage" or reserved_row_id is None:
+        budget_snap = _snapshot_from_usage(settings, usage_snapshot, pending_cost_usd=reserve_cost)
         return {
             "status": "demurrage",
             "stamp": "ДЕМЕРЕДЖ",
@@ -219,7 +263,7 @@ async def inspect_custom_objection(
 
     if has_real_key:
         try:
-            raw_answer, raw_confidence, raw_matched, in_tok, out_tok = await _call_llm_api(
+            _raw_answer, raw_confidence, raw_matched, in_tok, out_tok = await _call_llm_api(
                 settings,
                 question,
                 system_prompt,
@@ -231,10 +275,16 @@ async def inspect_custom_objection(
             model_used = settings.llm_model
             cost_usd = estimate_cost_usd(model_used, in_tok, out_tok)
 
-            if raw_confidence >= settings.confidence_threshold and valid_matched and not has_unknown_fact:
+            if (
+                raw_confidence >= settings.confidence_threshold
+                and valid_matched
+                and not has_unknown_fact
+                and is_question_covered_by_facts(question)
+            ):
                 confidence = raw_confidence
-                answer = raw_answer
                 matched_facts = valid_matched
+                # Always ground cleared answers in verified CANDIDATE_FACTS entries (prevents prompt injection/hallucination).
+                answer = compose_verified_answer(valid_matched)
             else:
                 confidence = min(raw_confidence, 0.85)
                 matched_facts = valid_matched
@@ -242,8 +292,7 @@ async def inspect_custom_objection(
                     "Уверенность ответа по зафиксированной базе фактов ниже порога 95% или вопрос "
                     "требует уточнений за рамками коносамента. Чтобы не выдумывать, выношу этот пункт на созвон."
                 )
-        except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError):
-            # External attempt was made; preserve conservative reserved cost so Budget Guard cannot leak.
+        except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError, AttributeError):
             in_tok = reserve_in_tokens
             out_tok = reserve_out_tokens
             cost_usd = reserve_cost
@@ -265,7 +314,6 @@ async def inspect_custom_objection(
 
     total_tokens = in_tok + out_tok
 
-    # Compare raw float confidence BEFORE rounding so 0.9499 stays strictly below 0.95.
     if confidence >= settings.confidence_threshold and matched_facts:
         status = "cleared"
         stamp = "ФРАХТ ОПЛАЧЕН"

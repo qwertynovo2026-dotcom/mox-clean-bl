@@ -1,6 +1,7 @@
-"""Verified fact base about the candidate. Strict RAG-lite source of truth."""
+"""Verified fact base about the candidate. Strict positive-coverage RAG-lite source of truth."""
 
 from dataclasses import dataclass
+import re
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,76 @@ CANDIDATE_FACTS: tuple[FactEntry, ...] = (
 VALID_FACT_IDS: frozenset[str] = frozenset(entry.id for entry in CANDIDATE_FACTS)
 FACTS_BY_ID: dict[str, FactEntry] = {entry.id: entry for entry in CANDIDATE_FACTS}
 
+WORD_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
+
+# Grammatical / conversational glue words that carry no factual attribute by themselves.
+STOPWORDS: frozenset[str] = frozenset(
+    {
+        "и", "в", "во", "на", "с", "со", "к", "ко", "по", "о", "об", "от", "до", "из", "за", "для",
+        "не", "ни", "но", "а", "или", "ли", "бы", "же", "то", "что", "как", "где", "кто", "чем",
+        "какой", "какая", "какое", "какие", "какую", "каких", "почему", "зачем", "сколько",
+        "есть", "нет", "было", "будет", "будете", "можете", "умеете", "знаете", "используете",
+        "у", "вас", "ваш", "ваша", "ваше", "ваши", "вашем", "вы", "он", "его", "геннадий", "геннадия",
+        "расскажите", "подскажите", "опишите", "объясните", "реальный", "реальном", "основной",
+        "работа", "работе", "работу", "работать", "работы", "практика", "практике",
+        "the", "and", "or", "for", "with", "in", "on", "to", "of", "is", "are", "you", "your",
+    }
+)
+
+# Positive allowlist of stems strictly grounded in CANDIDATE_FACTS.
+# Any meaningful question token outside these stems indicates an unsupported attribute/metric/topic -> needs_call.
+SUPPORTED_STEMS: tuple[str, ...] = (
+    # F1: experience & transition from logistics
+    "опыт", "найм", "стаж", "джун", "junior", "middle", "мидл", "коммерч", "работал",
+    "программист", "разработ", "логист", "порт", "мультимод", "переход", "уход", "смен",
+    # F2: production architecture
+    "прод", "production", "продакш", "vps", "ubuntu", "docker", "compose", "nginx", "ssl", "https",
+    "n8n", "оркестр", "postgres", "sqlite", "баз", "бд", "сервер", "проект", "деплой", "crm",
+    "web", "ui", "пилот",
+    # F3: AI control & security
+    "ai", "ии", "llm", "claude", "cursor", "antigravity", "агент", "вайб", "код", "баг", "уязвим",
+    "галлюц", "ошибк", "провер", "безопас", "ключ", "секрет", "env", "guard", "бюджет", "лимит",
+    "токен", "kill", "switch", "hmac", "вебхук", "webhook", "sql", "параметр", "порог", "уверен",
+    "контрол", "agents", "правил", "adr", "тест", "ci", "smoke", "пада", "паден", "происходит",
+    # F4: B2B & teamwork
+    "бизнес", "клиент", "продаж", "руковод", "команд", "управл", "коммуник", "тз", "бриф",
+    "марж", "затрат", "себестоим", "перевоз", "маршрут", "рукам", "исполн", "амбиц", "английск", "b2",
+    "уровен", "делов", "переписк",
+    # F5: stack, location, format
+    "стек", "технолог", "инструмент", "python", "fastapi", "pytest", "скрипт", "парсинг",
+    "typescript", "react", "vite", "api", "rest", "json", "git", "telegram", "бот",
+    "новороссийск", "мск", "часов", "пояс", "врем", "локац", "город", "удален", "удалён",
+    "график", "формат", "full", "фулл", "time", "тайм", "ищет", "ищете",
+)
+
+
+def _token_is_supported(token: str) -> bool:
+    return any(token.startswith(stem) or stem in token for stem in SUPPORTED_STEMS)
+
+
+def is_question_covered_by_facts(question: str) -> bool:
+    """
+    Positive coverage gate: return True ONLY when the question contains at least 2 meaningful
+    tokens and EVERY meaningful token maps to SUPPORTED_STEMS.
+    Questions with unknown attributes/metrics (e.g. 'пиковый RPS', 'зарплата', 'Rust') return False.
+    """
+    tokens = [w.lower().replace("ё", "е") for w in WORD_RE.findall(question)]
+    meaningful = [t for t in tokens if len(t) >= 2 and t not in STOPWORDS]
+    if len(meaningful) < 2:
+        return False
+    return all(_token_is_supported(tok) for tok in meaningful)
+
+
+def compose_verified_answer(fact_ids: list[str]) -> str:
+    """Assemble an answer strictly from verified CANDIDATE_FACTS entries."""
+    seen: set[str] = set()
+    parts: list[str] = []
+    for fid in fact_ids:
+        if fid in FACTS_BY_ID and fid not in seen:
+            seen.add(fid)
+            parts.append(FACTS_BY_ID[fid].fact)
+    return " ".join(parts)
+
 
 def build_facts_prompt_block() -> str:
     """Format verified facts into a strict system prompt block."""
@@ -97,8 +168,9 @@ def build_facts_prompt_block() -> str:
 
 def match_facts_deterministically(question: str) -> tuple[str, float, list[str]]:
     """
-    Deterministic RAG-lite matcher used when LLM API key is absent or unavailable.
-    Never invents facts outside CANDIDATE_FACTS; requires >= 2 distinct keyword hits to clear >= 0.95.
+    Deterministic RAG-lite matcher used when LLM API key is absent.
+    Never invents facts outside CANDIDATE_FACTS; only clears >= 0.95 when ALL meaningful
+    tokens in the question are covered by the verified fact vocabulary.
     """
     q = question.lower().strip()
     scored: list[tuple[int, FactEntry]] = []
@@ -121,11 +193,18 @@ def match_facts_deterministically(question: str) -> tuple[str, float, list[str]]
 
     top_hits, top_entry = scored[0]
     matched_ids = [entry.id for _, entry in scored[:2]]
-    if top_hits >= 2 or len(matched_keywords) >= 2:
-        combined = " ".join(entry.fact for _, entry in scored[:2])
-        return combined, 0.96, matched_ids
 
-    # Single keyword match -> below 95% threshold to trigger Human-in-the-Loop
+    if not is_question_covered_by_facts(q):
+        return (
+            "В вопросе есть параметры, метрики или технологии, которых нет в зафиксированной базе фактов. "
+            "Чтобы не додумывать поверх подтверждённых блоков, выношу этот пункт на созвон.",
+            0.72,
+            matched_ids,
+        )
+
+    if top_hits >= 2 or len(matched_keywords) >= 2:
+        return compose_verified_answer(matched_ids), 0.96, matched_ids
+
     return (
         f"Частичное совпадение с темой «{top_entry.title}», но для точного ответа без домыслов "
         "уверенность ниже порога 95%. Выношу пункт на созвон.",
