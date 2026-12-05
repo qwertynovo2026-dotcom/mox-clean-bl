@@ -1,4 +1,5 @@
 import { StampBadge } from '../../components/StampBadge';
+import { FACT_TITLES } from '../../data/billOfLading';
 import type { CustomInspectResponse, StampKind } from '../../types/inspection';
 
 interface Clause5CustomAIProps {
@@ -13,8 +14,16 @@ interface Clause5CustomAIProps {
 const PRESET_QUESTIONS = [
   'Какой реальный стек и опыт с FastAPI, Docker и VPS в продакшн-проекте?',
   'Почему переходите из логистики и не будете ли командовать командой?',
-  'Есть ли опыт программирования драйверов ядра Linux на Rust?',
+  'Какой пиковый RPS выдерживает ваш проект на FastAPI и Docker?',
 ];
+
+const MODE_LABELS: Record<string, string> = {
+  llm: 'Серверный LLM API (ответ собран из подтверждённых фактов)',
+  facts_guard_fallback: 'Локальная база фактов (без внешнего LLM, расход $0)',
+  llm_error_fallback: 'Резервный режим при сбое внешнего API (без домыслов)',
+  budget_guard: 'Предохранитель Budget Guard',
+  rate_limit_guard: 'Защита от частых запросов (Rate Limit)',
+};
 
 export function Clause5CustomAI({
   questionInput,
@@ -36,14 +45,23 @@ export function Clause5CustomAI({
     return 'demurrage';
   };
 
+  const formatMatchedSources = (factIds: string[]) => {
+    if (factIds.length === 0) {
+      return 'нет подтверждающего блока — вопрос вынесен на созвон';
+    }
+    return factIds
+      .map((id) => (FACT_TITLES[id] ? `${FACT_TITLES[id]} [${id}]` : id))
+      .join('; ');
+  };
+
   return (
     <div className="clause-body">
       <p className="lead-note">
         <strong>Живой серверный AI + порог 95%:</strong> задайте любое собственное возражение или
         вопрос к кандидату. Запрос пойдёт на FastAPI <code>/api/inspect/custom</code>, пройдёт
         проверку <strong>Budget Guard</strong> и ответит строго по базе фактов{' '}
-        <code>facts_kb.py</code>. Если уверенность ниже 95% — модель не выдумывает ответ, а ставит
-        штамп на созвон.
+        <code>facts_kb.py</code>. Если уверенность ниже 95% или вопрос про неподтверждённые
+        метрики — модель не выдумывает ответ, а ставит штамп на созвон.
       </p>
 
       <div className="chips-row" aria-label="Быстрые примеры вопросов">
@@ -105,7 +123,7 @@ export function Clause5CustomAI({
               subtitle={lastResult.stamp_sub}
             />
             <span className="mono-label">
-              Уверенность: {Math.round(lastResult.confidence * 100)}% · режим: {lastResult.mode}
+              Уверенность: {Math.round(lastResult.confidence * 100)}%
             </span>
           </div>
 
@@ -113,9 +131,20 @@ export function Clause5CustomAI({
             {lastResult.answer}
           </p>
 
-          <div className="detail-meta">
-            Токены: {lastResult.tokens_used} · Стоимость: ${lastResult.cost_usd.toFixed(5)} · Факты:{' '}
-            {lastResult.matched_facts.length > 0 ? lastResult.matched_facts.join(', ') : 'нет прямого совпадения'}
+          <div className="callout" style={{ fontSize: '12.5px' }}>
+            <div>
+              <strong>Режим:</strong> {MODE_LABELS[lastResult.mode] ?? lastResult.mode}
+            </div>
+            <div style={{ marginTop: 4 }}>
+              <strong>Подтверждающий источник (facts_kb.py):</strong>{' '}
+              {formatMatchedSources(lastResult.matched_facts)}
+            </div>
+            <div style={{ marginTop: 4 }}>
+              <strong>Расход вызова:</strong> {lastResult.tokens_used} токенов ·{' '}
+              {lastResult.mode === 'facts_guard_fallback'
+                ? '$0.00000 (внешний LLM не вызывался)'
+                : `$${lastResult.cost_usd.toFixed(5)}`}
+            </div>
           </div>
         </div>
       )}

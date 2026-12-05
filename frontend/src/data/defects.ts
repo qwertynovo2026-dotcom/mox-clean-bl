@@ -119,19 +119,22 @@ export const DEFECT_ROUNDS: DefectRound[] = [
   {
     id: 'def-6-real-repo-bug',
     index: 6,
-    sourceTag: 'mox-clean-bl · Реальный баг этого проекта',
-    title: '«Сбой импорта при запуске тестов»',
-    context: 'Фактический инцидент на Windows при проверке backend на Этапе 2. Нажмите на дефектную строку:',
+    sourceTag: 'mox-clean-bl · Реальный P0-баг этого проекта',
+    title: '«Зелёные тесты, сломанный прод»',
+    context: '7 из 7 тестов с пустым ключом проходили, а вызов LLM падал в fallback. Нажмите на дефектную строку:',
     codeLines: [
-      { num: 1, code: '# Запуск из корня (cd mox-clean-bl):' },
-      { num: 2, code: '.venv\\Scripts\\pytest.exe backend/tests' },
-      { num: 3, code: '# ModuleNotFoundError: No module "app"' },
-      { num: 4, code: '# test_api.py: from app.config import ...' },
+      { num: 1, code: 'PROMPT = (' },
+      { num: 2, code: '  \'Верни {"answer": "...", "conf": 0.96}\'' },
+      { num: 3, code: '  \' Факты: {facts}\'' },
+      { num: 4, code: ')' },
+      { num: 5, code: 'msg = PROMPT.format(facts=kb)' },
+      { num: 6, code: '# 7/7 тестов с пустым ключом прошли!' },
     ],
-    defectLine: 2,
+    defectLine: 5,
+    altDefectLines: [2],
     aiTrapReason:
-      'Строка 2: pytest.exe запущен из корня, а не из backend/ через python -m pytest — каталог backend не попал в sys.path.',
+      'Строки 2 и 5: скобки JSON-примера не экранированы, поэтому .format(facts=kb) бросает KeyError(\'"answer"\') до запроса в LLM, а общий except Exception скрывал падение за локальным fallback.',
     controlFix:
-      'Запускать cd backend && .venv\\Scripts\\python.exe -m pytest (7/7 зелёных тестов) или задать pythonpath = ["."] в pyproject.toml.',
+      'Подставлять факты через PROMPT.replace("{facts}", kb) и покрывать ветку с ключом через httpx.MockTransport.',
   },
 ];

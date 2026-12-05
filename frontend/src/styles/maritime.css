@@ -445,6 +445,16 @@ a {
   cursor: default;
 }
 
+.quick-actions-bar {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px dashed var(--rule-strong);
+  background: var(--paper-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .iso-note {
   margin-top: 6px;
   font-family: var(--font-mono);

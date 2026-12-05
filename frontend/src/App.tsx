@@ -7,7 +7,7 @@ import { DEFECT_ROUNDS } from './data/defects';
 import { CertificateView, type IssuedActSnapshot } from './features/certificate/CertificateView';
 import { Clause1Production } from './features/clauses/Clause1Production';
 import { Clause2BriefSim } from './features/clauses/Clause2BriefSim';
-import { Clause3Defects } from './features/clauses/Clause3Defects';
+import { Clause3Defects, isDefectLineMatch } from './features/clauses/Clause3Defects';
 import { Clause4Protocol } from './features/clauses/Clause4Protocol';
 import { Clause5CustomAI } from './features/clauses/Clause5CustomAI';
 import { CargoManifestView } from './features/manifest/CargoManifestView';
@@ -142,6 +142,14 @@ export function App() {
     setOpenClause((prev) => prev ?? 'clause-1');
   }, []);
 
+  const handleQuickJumpToClause = useCallback((clauseId: ClauseId) => {
+    setActiveTab('inspect');
+    setOpenClause(clauseId);
+    setTimeout(() => {
+      document.getElementById(clauseId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, []);
+
   const stampNow = useCallback((kind: StampKind) => {
     const ts = formatMaritimeUtc();
     setStampTimes((prev) => ({ ...prev, [kind]: ts }));
@@ -193,7 +201,7 @@ export function App() {
 
     if (Object.keys(nextAnswers).length === DEFECT_ROUNDS.length) {
       const finalScore = DEFECT_ROUNDS.reduce(
-        (sum, round) => sum + (nextAnswers[round.id] === round.defectLine ? 1 : 0),
+        (sum, round) => sum + (isDefectLineMatch(round, nextAnswers[round.id]) ? 1 : 0),
         0,
       );
       handleCompleteDefects(finalScore, DEFECT_ROUNDS.length);
@@ -396,6 +404,7 @@ export function App() {
             sealBroken={sealBroken}
             sealBrokenAt={sealBrokenAt}
             onBreakSeal={handleBreakSeal}
+            onQuickJumpToClause={handleQuickJumpToClause}
           />
 
           {activeTab === 'inspect' && (
@@ -421,7 +430,7 @@ export function App() {
                   const isOpen = openClause === id;
 
                   return (
-                    <article key={id} className={`clause-card clause-card--${st}`}>
+                    <article key={id} id={id} className={`clause-card clause-card--${st}`}>
                       <button
                         type="button"
                         className="clause-head"

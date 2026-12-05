@@ -35,6 +35,14 @@ export const BL_REQUISITES = {
   originalsValue: 'THREE (3) — Оригиналы 1/3, 2/3, 3/3',
 };
 
+export const FACT_TITLES: Record<string, string> = {
+  F1_EXPERIENCE_HONESTY: 'Честный статус опыта и перехода из логистики',
+  F2_PROD_ARCHITECTURE: 'Обезличенный продакшн-опыт на собственном VPS',
+  F3_AI_CONTROL: 'Системный контроль AI, безопасность и проверки',
+  F4_BUSINESS_B2B: 'B2B-практика и работа в команде',
+  F5_STACK_AND_FORMAT: 'Стек, локация и формат работы',
+};
+
 export const CLAUSE_TITLES: Record<ClauseId, { code: string; short: string; full: string }> = {
   'clause-1': {
     code: 'CL-01',

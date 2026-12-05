@@ -10,6 +10,14 @@ interface Clause3DefectsProps {
   onChangeRound: (nextIndex: number) => void;
 }
 
+export function isDefectLineMatch(
+  round: (typeof DEFECT_ROUNDS)[number],
+  lineNum: number | undefined,
+): boolean {
+  if (lineNum === undefined) return false;
+  return lineNum === round.defectLine || Boolean(round.altDefectLines?.includes(lineNum));
+}
+
 export function Clause3Defects({
   started,
   roundIndex,
@@ -25,7 +33,7 @@ export function Clause3Defects({
   const isFinished = Object.keys(answers).length === totalRounds && started;
 
   const computedScore = DEFECT_ROUNDS.reduce((sum, round) => {
-    return sum + (answers[round.id] === round.defectLine ? 1 : 0);
+    return sum + (isDefectLineMatch(round, answers[round.id]) ? 1 : 0);
   }, 0);
 
   return (
@@ -80,7 +88,7 @@ export function Clause3Defects({
                   );
                 }
 
-                const isDefect = line.num === currentRound.defectLine;
+                const isDefect = isDefectLineMatch(currentRound, line.num);
                 const isSelected = chosenLine === line.num;
                 let stateClass = '';
                 if (isAnswered) {
@@ -114,7 +122,7 @@ export function Clause3Defects({
               <div className="callout callout--ok">
                 <div>
                   <strong>
-                    {chosenLine === currentRound.defectLine
+                    {isDefectLineMatch(currentRound, chosenLine)
                       ? 'Верно, дефект пойман!'
                       : `Мимо (выбрана строка ${chosenLine}) — дефект в строке ${currentRound.defectLine}.`}
                   </strong>{' '}

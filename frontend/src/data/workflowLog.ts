@@ -10,6 +10,27 @@ export interface WorklogStage {
   verification: string;
 }
 
+export const AI_FEATURED_EPISODE = {
+  title: 'Эпизод крупным планом: «Зелёные тесты, сломанный прод»',
+  promptContext:
+    'Задача на Этапе 2: «Собери /api/inspect/custom с системным промптом, примером JSON-выхода и Budget Guard. Прогони pytest».',
+  aiOutput:
+    'AI сгенерировал SYSTEM_PROMPT_TEMPLATE с одинарными скобками {"answer": "..."} и вызовом .format(facts=...), обернув сетевой вызов в общий except Exception -> fallback. Тесты с пустым ключом прошли (7/7 зелёных).',
+  humanDecision:
+    'При независимом аудите вскрылось, что .format() всегда падал с KeyError(\'"answer"\') ещё до HTTP-запроса к LLM. Вместо усложнения шаблонизатором заменил на .replace("{facts}", ...), разделил ошибки и добавил MockTransport-тест с реальным ключом.',
+  auditTakeaway:
+    'Что приняли из аудита: положительный allowlist основ в facts_kb.py, верхний резерв по UTF-8 байтам и снимок акта в sessionStorage. Что отклонили: перенос строк кода на 375px (ломал отступы в Python/TS) и перенос KILL_SWITCH из .env в БД.',
+};
+
+export const WORKFLOW_META = {
+  totalTime: '~6 часов за 2 дня (04–05.12.2026)',
+  toolsUsed: 'Antigravity, Gemini, Claude Opus (концепция), ChatGPT и Codex (3 раунда аудита), встроенный браузерный QA-агент (без внешних MCP)',
+  tokensNote:
+    'Единый счётчик токенов IDE/чатов на этапе разработки не вёлся; токены и стоимость самого приложения учитываются в SQLite-журнале Budget Guard.',
+  nextImprovement:
+    'Деплой на поддомен VPS с HTTPS (Let’s Encrypt), прогон с двумя независимыми сетями и 2-минутный тест на телефоне в Telegram.',
+};
+
 export const WORKLOG_STAGES: WorklogStage[] = [
   {
     stage: 'Этап 0 · Концепция, макет и выбор стека',

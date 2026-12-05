@@ -1,7 +1,7 @@
 import { Lock, Unlock } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { BL_REQUISITES } from '../data/billOfLading';
-import type { ActiveTab, StampKind } from '../types/inspection';
+import type { ActiveTab, ClauseId, StampKind } from '../types/inspection';
 import { StampBadge } from './StampBadge';
 
 interface EarnedStampItem {
@@ -17,6 +17,7 @@ interface BillHeaderProps {
   sealBroken: boolean;
   sealBrokenAt: string | null;
   onBreakSeal: () => void;
+  onQuickJumpToClause: (clauseId: ClauseId) => void;
 }
 
 function SignalFlagM() {
@@ -87,6 +88,7 @@ export function BillHeader({
   sealBroken,
   sealBrokenAt,
   onBreakSeal,
+  onQuickJumpToClause,
 }: BillHeaderProps) {
   const dragStartX = useRef<number | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
@@ -239,10 +241,38 @@ export function BillHeader({
                 <span>
                   {sealBroken
                     ? `${BL_REQUISITES.sealNumber} · СОРВАНА (${sealBrokenAt ?? 'ДОСМОТР ОТКРЫТ'})`
-                    : `${BL_REQUISITES.sealNumber} · Сорвать пломбу (клик или свайп →)`}
+                    : `${BL_REQUISITES.sealNumber} · Сорвать пломбу и выбрать, что проверить первым (клик или свайп →)`}
                 </span>
               </button>
             </div>
+            {sealBroken && (
+              <div className="quick-actions-bar" role="group" aria-label="Быстрый выбор проверки">
+                <span className="mono-label">Выберите, что проверить первым:</span>
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => onQuickJumpToClause('clause-2')}
+                  >
+                    Разобрать бриф (№2)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => onQuickJumpToClause('clause-3')}
+                  >
+                    Найти дефект (№3)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => onQuickJumpToClause('clause-5')}
+                  >
+                    Задать свой вопрос (№5)
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="iso-note">{BL_REQUISITES.isoBreakdown}</div>
           </div>
         </div>

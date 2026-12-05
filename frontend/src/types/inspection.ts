@@ -97,6 +97,7 @@ export interface DefectRound {
   context: string;
   codeLines: DefectCodeLine[];
   defectLine: number;
+  altDefectLines?: number[];
   aiTrapReason: string;
   controlFix: string;
   demurrageLink?: boolean;
