@@ -57,8 +57,8 @@ CANDIDATE_FACTS: tuple[FactEntry, ...] = (
     FactEntry(
         id="F4_BUSINESS_B2B",
         keywords=(
-            "бизнес", "бюджет", "клиент", "продаж", "руковод", "команд", "коммуник",
-            "тз", "бриф", "маржа", "затрат", "деньги", "зарплат", "вилка",
+            "бизнес", "клиент", "продаж", "руковод", "команд", "коммуник",
+            "тз", "бриф", "маржа", "затрат", "себестоим", "английск", "b2",
         ),
         title="B2B-практика и работа в команде",
         fact=(
@@ -72,7 +72,7 @@ CANDIDATE_FACTS: tuple[FactEntry, ...] = (
         id="F5_STACK_AND_FORMAT",
         keywords=(
             "стек", "python", "fastapi", "typescript", "react", "api", "json", "git",
-            "telegram", "бот", "парсинг", "cms", "удален", "удалён", "график", "full",
+            "telegram", "бот", "парсинг", "удален", "удалён", "график", "full",
             "фулл", "новороссийск", "мск", "время",
         ),
         title="Стек, локация и формат работы",
@@ -85,6 +85,9 @@ CANDIDATE_FACTS: tuple[FactEntry, ...] = (
     ),
 )
 
+VALID_FACT_IDS: frozenset[str] = frozenset(entry.id for entry in CANDIDATE_FACTS)
+FACTS_BY_ID: dict[str, FactEntry] = {entry.id: entry for entry in CANDIDATE_FACTS}
+
 
 def build_facts_prompt_block() -> str:
     """Format verified facts into a strict system prompt block."""
@@ -95,18 +98,19 @@ def build_facts_prompt_block() -> str:
 def match_facts_deterministically(question: str) -> tuple[str, float, list[str]]:
     """
     Deterministic RAG-lite matcher used when LLM API key is absent or unavailable.
-    Never invents facts outside CANDIDATE_FACTS; escalates ambiguous questions below 0.95.
+    Never invents facts outside CANDIDATE_FACTS; requires >= 2 distinct keyword hits to clear >= 0.95.
     """
     q = question.lower().strip()
     scored: list[tuple[int, FactEntry]] = []
+    matched_keywords: set[str] = set()
     for entry in CANDIDATE_FACTS:
-        hits = sum(1 for kw in entry.keywords if kw in q)
-        if hits > 0:
-            scored.append((hits, entry))
+        entry_hits = [kw for kw in entry.keywords if kw in q]
+        if entry_hits:
+            scored.append((len(entry_hits), entry))
+            matched_keywords.update(entry_hits)
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
 
-    # Require at least 2 distinct keyword hits or 1 strong hit in a short focused query
     if not scored:
         return (
             "Этот вопрос выходит за пределы зафиксированной базы фактов в коносаменте. "
@@ -115,16 +119,16 @@ def match_facts_deterministically(question: str) -> tuple[str, float, list[str]]
             [],
         )
 
-    best_hits, top_entry = scored[0]
+    top_hits, top_entry = scored[0]
     matched_ids = [entry.id for _, entry in scored[:2]]
-    if best_hits >= 2 or (best_hits == 1 and len(q) <= 45):
+    if top_hits >= 2 or len(matched_keywords) >= 2:
         combined = " ".join(entry.fact for _, entry in scored[:2])
         return combined, 0.96, matched_ids
 
-    # Partial / borderline match -> intentionally < 0.95 to demonstrate Human-in-the-Loop
+    # Single keyword match -> below 95% threshold to trigger Human-in-the-Loop
     return (
-        f"Частичное совпадение с базой фактов ({top_entry.title}), но уверенность ниже порога 95% "
-        "для окончательного снятия оговорки. Лучше обсудить детали голосом на созвоне.",
+        f"Частичное совпадение с темой «{top_entry.title}», но для точного ответа без домыслов "
+        "уверенность ниже порога 95%. Выношу пункт на созвон.",
         0.78,
         matched_ids,
     )

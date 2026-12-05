@@ -1,10 +1,10 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BillHeader, GuillocheBar } from './components/BillHeader';
 import { TerminalHeader } from './components/TerminalHeader';
 import { CLAUSE_TITLES } from './data/billOfLading';
 import { DEFECT_ROUNDS } from './data/defects';
-import { CertificateView } from './features/certificate/CertificateView';
+import { CertificateView, type IssuedActSnapshot } from './features/certificate/CertificateView';
 import { Clause1Production } from './features/clauses/Clause1Production';
 import { Clause2BriefSim } from './features/clauses/Clause2BriefSim';
 import { Clause3Defects } from './features/clauses/Clause3Defects';
@@ -12,7 +12,13 @@ import { Clause4Protocol } from './features/clauses/Clause4Protocol';
 import { Clause5CustomAI } from './features/clauses/Clause5CustomAI';
 import { CargoManifestView } from './features/manifest/CargoManifestView';
 import { ShipLogView } from './features/worklog/ShipLogView';
-import { fetchBudget, fetchStats, getOrCreateSessionId, postTelemetryEvent } from './lib/api';
+import {
+  fetchBudget,
+  fetchStats,
+  getOrCreateSessionId,
+  inspectCustomObjection,
+  postTelemetryEvent,
+} from './lib/api';
 import { formatMaritimeUtc } from './lib/maritimeTime';
 import type {
   ActiveTab,
@@ -50,14 +56,21 @@ export function App() {
   const [defectAnswers, setDefectAnswers] = useState<Record<string, number>>({});
   const [defectScore, setDefectScore] = useState<number | null>(null);
 
+  const [customInput, setCustomInput] = useState<string>('');
+  const [customLoading, setCustomLoading] = useState(false);
+  const [customError, setCustomError] = useState<string | null>(null);
   const [customResult, setCustomResult] = useState<CustomInspectResponse | null>(null);
   const [customQuestion, setCustomQuestion] = useState<string>('');
+  const customReqSeqRef = useRef(0);
 
   const [budget, setBudget] = useState<BudgetSnapshot | null>(null);
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
-  const [blIssued, setBlIssued] = useState(false);
+
+  const [blIssuing, setBlIssuing] = useState(false);
+  const [blIssueError, setBlIssueError] = useState<string | null>(null);
+  const [issuedSnapshot, setIssuedSnapshot] = useState<IssuedActSnapshot | null>(null);
 
   const loadBudget = useCallback(async () => {
     try {
@@ -89,7 +102,7 @@ export function App() {
   const sendTelemetry = useCallback(
     (payload: Parameters<typeof postTelemetryEvent>[0]) => {
       void postTelemetryEvent(payload).catch(() => {
-        // Telemetry never blocks inspection UX
+        // Non-blocking UI telemetry
       });
     },
     [],
@@ -138,6 +151,8 @@ export function App() {
     stampNow('open_on_receipt');
     setDefectRoundIndex(0);
     setDefectAnswers({});
+    setDefectScore(null);
+    setClauseStatuses((prev) => ({ ...prev, 'clause-3': 'pending' }));
   };
 
   const handleSelectBriefOption = (step: number, optionId: string) => {
@@ -157,36 +172,79 @@ export function App() {
     }
   };
 
-  const handleCustomResult = (res: CustomInspectResponse, question: string) => {
-    if (!sealBroken) handleBreakSeal();
-    setCustomResult(res);
-    setCustomQuestion(question);
-
-    if (res.status === 'cleared') {
-      stampNow('freight_prepaid');
-      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'cleared' }));
-    } else if (res.status === 'needs_call') {
-      stampNow('subject_to_call');
-      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'needs_call' }));
-    } else {
-      stampNow('demurrage');
+  const handleSubmitCustom = async (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
+    if (trimmed.length < 5) {
+      setCustomError('Введите вопрос длиной не менее 5 символов.');
+      return;
     }
 
-    sendTelemetry({
-      session_id: sessionId,
-      event_type: 'clause_inspected',
-      clause_id: 'clause-5',
-    });
+    const reqId = customReqSeqRef.current + 1;
+    customReqSeqRef.current = reqId;
+    setCustomLoading(true);
+    setCustomError(null);
+
+    try {
+      const res = await inspectCustomObjection(trimmed);
+      if (reqId !== customReqSeqRef.current) return;
+
+      setBudget(res.budget);
+      setBudgetError(null);
+      setCustomResult(res);
+      setCustomQuestion(trimmed);
+
+      if (res.status === 'cleared') {
+        stampNow('freight_prepaid');
+        setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'cleared' }));
+      } else if (res.status === 'needs_call') {
+        stampNow('subject_to_call');
+        setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'needs_call' }));
+      } else {
+        stampNow('demurrage');
+        setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'pending' }));
+      }
+
+      sendTelemetry({
+        session_id: sessionId,
+        event_type: 'clause_inspected',
+        clause_id: 'clause-5',
+      });
+    } catch (err) {
+      if (reqId !== customReqSeqRef.current) return;
+      setCustomError(err instanceof Error ? err.message : 'Ошибка запроса к /api/inspect/custom');
+      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'pending' }));
+    } finally {
+      if (reqId === customReqSeqRef.current) {
+        setCustomLoading(false);
+      }
+    }
   };
 
-  const handleIssueBL = (verdict: 'clean' | 'with_reservations') => {
-    setBlIssued(true);
-    sendTelemetry({
-      session_id: sessionId,
-      event_type: 'bl_issued',
-      verdict,
-    });
-    setTimeout(() => void loadStats(), 250);
+  const handleIssueBL = async (
+    verdict: 'clean' | 'with_reservations',
+    buildActText: (issuedAt: string) => string,
+  ) => {
+    if (blIssuing || issuedSnapshot) return;
+    setBlIssuing(true);
+    setBlIssueError(null);
+    try {
+      await postTelemetryEvent({
+        session_id: sessionId,
+        event_type: 'bl_issued',
+        verdict,
+      });
+      const issuedAt = formatMaritimeUtc();
+      setIssuedSnapshot({
+        issuedAt,
+        verdict,
+        actText: buildActText(issuedAt),
+      });
+      await loadStats();
+    } catch (err) {
+      setBlIssueError(err instanceof Error ? err.message : 'Ошибка записи в базу');
+    } finally {
+      setBlIssuing(false);
+    }
   };
 
   const clearedCount = useMemo(
@@ -353,10 +411,12 @@ export function App() {
                           )}
                           {id === 'clause-5' && (
                             <Clause5CustomAI
-                              onBudgetUpdate={setBudget}
-                              onResult={handleCustomResult}
+                              questionInput={customInput}
+                              onQuestionInputChange={setCustomInput}
+                              loading={customLoading}
+                              errorMsg={customError}
+                              onSubmitCustom={handleSubmitCustom}
                               lastResult={customResult}
-                              lastQuestion={customQuestion}
                             />
                           )}
                         </>
@@ -383,7 +443,9 @@ export function App() {
               statsLoading={statsLoading}
               onRefreshStats={() => void loadStats()}
               onIssueBL={handleIssueBL}
-              blIssued={blIssued}
+              blIssuing={blIssuing}
+              blIssueError={blIssueError}
+              issuedSnapshot={issuedSnapshot}
             />
           )}
 

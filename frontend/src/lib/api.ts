@@ -6,15 +6,31 @@ import type {
 } from '../types/inspection';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
+const REQUEST_TIMEOUT_MS = 20_000;
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  const signal =
+    init?.signal ??
+    (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      : undefined);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error('Сервер не ответил вовремя (таймаут 20 с). Попробуйте снова.');
+    }
+    throw new Error('Не удалось связаться с сервером API.');
+  }
 
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
@@ -52,15 +68,39 @@ export function getOrCreateSessionId(): string {
   }
 }
 
+function assertValidBudget(data: BudgetSnapshot): BudgetSnapshot {
+  if (
+    !data ||
+    typeof data.cost_today_usd !== 'number' ||
+    typeof data.daily_budget_usd !== 'number' ||
+    typeof data.calls_today !== 'number'
+  ) {
+    throw new Error('Некорректный формат ответа /api/budget');
+  }
+  return data;
+}
+
 export async function fetchBudget(): Promise<BudgetSnapshot> {
-  return requestJson<BudgetSnapshot>('/api/budget');
+  const data = await requestJson<BudgetSnapshot>('/api/budget');
+  return assertValidBudget(data);
 }
 
 export async function inspectCustomObjection(question: string): Promise<CustomInspectResponse> {
-  return requestJson<CustomInspectResponse>('/api/inspect/custom', {
+  const data = await requestJson<CustomInspectResponse>('/api/inspect/custom', {
     method: 'POST',
     body: JSON.stringify({ question }),
   });
+  if (
+    !data ||
+    typeof data.status !== 'string' ||
+    typeof data.answer !== 'string' ||
+    typeof data.cost_usd !== 'number' ||
+    !data.budget
+  ) {
+    throw new Error('Некорректный формат ответа /api/inspect/custom');
+  }
+  assertValidBudget(data.budget);
+  return data;
 }
 
 export async function postTelemetryEvent(payload: TelemetryEventPayload): Promise<{ ok: boolean }> {

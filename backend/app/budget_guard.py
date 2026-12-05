@@ -15,7 +15,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
     "deepseek-chat": (0.14, 0.28),
     "claude-3-5-haiku": (0.80, 4.00),
-    "local-facts-guard": (0.0005, 0.0010),
+    "local-facts-guard": (0.0, 0.0),
 }
 
 
@@ -34,6 +34,11 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> floa
     in_price, out_price = MODEL_PRICING.get(model, (0.50, 1.50))
     cost = (input_tokens / 1_000_000) * in_price + (output_tokens / 1_000_000) * out_price
     return round(cost, 6)
+
+
+def estimate_reserve_cost_usd(model: str, input_tokens: int, max_output_tokens: int = 350) -> float:
+    """Conservative upper-bound cost reserved before calling an external LLM."""
+    return estimate_cost_usd(model, input_tokens, max_output_tokens)
 
 
 @dataclass(frozen=True)
@@ -62,13 +67,15 @@ class BudgetSnapshot:
         }
 
 
-def check_budget(settings: Settings, storage: Storage) -> BudgetSnapshot:
-    """Verify whether Budget Guard permits another server AI call today."""
-    usage = storage.get_daily_usage()
-    calls_today = int(usage["calls_today"])
-    tokens_today = int(usage["tokens_today"])
-    cost_today = float(usage["cost_today_usd"])
-
+def evaluate_budget_snapshot(
+    settings: Settings,
+    *,
+    calls_today: int,
+    tokens_today: int,
+    cost_today: float,
+    pending_cost_usd: float = 0.0,
+) -> BudgetSnapshot:
+    """Evaluate Budget Guard gates against current usage and optional reservation cost."""
     if settings.kill_switch:
         return BudgetSnapshot(
             allowed=False,
@@ -95,7 +102,7 @@ def check_budget(settings: Settings, storage: Storage) -> BudgetSnapshot:
             daily_budget_usd=settings.daily_budget_usd,
         )
 
-    if cost_today >= settings.daily_budget_usd:
+    if cost_today >= settings.daily_budget_usd or (cost_today + pending_cost_usd) > settings.daily_budget_usd:
         return BudgetSnapshot(
             allowed=False,
             kill_switch=False,
@@ -118,4 +125,15 @@ def check_budget(settings: Settings, storage: Storage) -> BudgetSnapshot:
         tokens_today=tokens_today,
         cost_today_usd=cost_today,
         daily_budget_usd=settings.daily_budget_usd,
+    )
+
+
+def check_budget(settings: Settings, storage: Storage) -> BudgetSnapshot:
+    """Verify whether Budget Guard permits another server AI call today."""
+    usage = storage.get_daily_usage()
+    return evaluate_budget_snapshot(
+        settings,
+        calls_today=int(usage["calls_today"]),
+        tokens_today=int(usage["tokens_today"]),
+        cost_today=float(usage["cost_today_usd"]),
     )

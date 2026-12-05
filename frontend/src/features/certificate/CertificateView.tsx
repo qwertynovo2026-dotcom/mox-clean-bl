@@ -5,6 +5,12 @@ import { BL_REQUISITES, CLAUSE_TITLES, ORIGINAL_SHEETS } from '../../data/billOf
 import { formatMaritimeUtc } from '../../lib/maritimeTime';
 import type { ClauseId, ClauseStatus, StatsResponse } from '../../types/inspection';
 
+export interface IssuedActSnapshot {
+  issuedAt: string;
+  verdict: 'clean' | 'with_reservations';
+  actText: string;
+}
+
 interface CertificateViewProps {
   clauseStatuses: Record<ClauseId, ClauseStatus>;
   defectScore: number | null;
@@ -14,8 +20,10 @@ interface CertificateViewProps {
   stats: StatsResponse | null;
   statsLoading: boolean;
   onRefreshStats: () => void;
-  onIssueBL: (verdict: 'clean' | 'with_reservations') => void;
-  blIssued: boolean;
+  onIssueBL: (verdict: 'clean' | 'with_reservations', buildActText: (issuedAt: string) => string) => Promise<void>;
+  blIssuing: boolean;
+  blIssueError: string | null;
+  issuedSnapshot: IssuedActSnapshot | null;
 }
 
 export function CertificateView({
@@ -28,15 +36,19 @@ export function CertificateView({
   statsLoading,
   onRefreshStats,
   onIssueBL,
-  blIssued,
+  blIssuing,
+  blIssueError,
+  issuedSnapshot,
 }: CertificateViewProps) {
   const [copied, setCopied] = useState(false);
-  const [issuedAt] = useState<string>(() => formatMaritimeUtc());
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
+  const [previewTime] = useState<string>(() => formatMaritimeUtc());
 
   const clauseIds = Object.keys(CLAUSE_TITLES) as ClauseId[];
   const pendingOrCallClauses = clauseIds.filter((id) => clauseStatuses[id] !== 'cleared');
   const isClean = pendingOrCallClauses.length === 0;
   const verdict: 'clean' | 'with_reservations' = isClean ? 'clean' : 'with_reservations';
+  const displayTime = issuedSnapshot?.issuedAt ?? previewTime;
 
   const statusText = (status: ClauseStatus) => {
     if (status === 'cleared') return 'Снята';
@@ -44,13 +56,13 @@ export function CertificateView({
     return 'Не досмотрена';
   };
 
-  const buildPlainTextAct = () => {
+  const buildPlainTextAct = (timestamp: string) => {
     const lines = [
       `АКТ ДОСМОТРА · КОНОСАМЕНТ № ${BL_REQUISITES.blNumber}`,
       `Контейнер (ISO 6346): ${BL_REQUISITES.containerNo}`,
       `Отправитель: ${BL_REQUISITES.shipperValue}`,
       `Получатель: ${BL_REQUISITES.consigneeValue}`,
-      `Время отметки: ${issuedAt}`,
+      `Время отметки: ${timestamp}`,
       '',
       `Итоговый статус: ${isClean ? 'CLEAN ON BOARD · ЧИСТЫЙ' : `ПРИНЯТ С ОГОВОРКАМИ (${pendingOrCallClauses.length})`}`,
       `Игра «Найди дефект груза»: ${defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'не пройдена'}`,
@@ -77,24 +89,34 @@ export function CertificateView({
     return lines.join('\n');
   };
 
+  const getCurrentActText = () => issuedSnapshot?.actText ?? buildPlainTextAct(displayTime);
+
   const handleCopy = async () => {
+    const act = getCurrentActText();
     try {
-      await navigator.clipboard.writeText(buildPlainTextAct());
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(act);
       setCopied(true);
+      setManualCopyText(null);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard might be restricted; fallback ignored safely
+      setManualCopyText(act);
     }
   };
 
   const handleDownload = () => {
-    const blob = new Blob([buildPlainTextAct()], { type: 'text/plain;charset=utf-8' });
+    const act = getCurrentActText();
+    const blob = new Blob([act], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `clean-bl-act-${BL_REQUISITES.blNumber}.txt`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   return (
@@ -119,7 +141,7 @@ export function CertificateView({
               ? 'в видимом хорошем состоянии и исправности'
               : 'открытые пункты вынесены в повестку созвона'
           }
-          stampedAt={issuedAt}
+          stampedAt={displayTime}
         />
       </div>
 
@@ -194,7 +216,7 @@ export function CertificateView({
                 strokeLinejoin="round"
               />
             </svg>
-            <div className="detail-meta">Геннадий Шендеровский · {issuedAt}</div>
+            <div className="detail-meta">Геннадий Шендеровский · {displayTime}</div>
           </div>
         </div>
 
@@ -203,14 +225,24 @@ export function CertificateView({
           <span>ЛИНИЯ ОТРЫВА КОНОСАМЕНТА · TEAR HERE FOR DISPATCH</span>
         </div>
 
+        {blIssueError && (
+          <div className="callout callout--danger" role="alert">
+            Не удалось зафиксировать коносамент в журнале: {blIssueError}. Попробуйте ещё раз.
+          </div>
+        )}
+
         <div className="btn-row">
           <button
             type="button"
             className="btn"
-            onClick={() => onIssueBL(verdict)}
-            disabled={blIssued}
+            onClick={() => void onIssueBL(verdict, buildPlainTextAct)}
+            disabled={Boolean(issuedSnapshot) || blIssuing}
           >
-            {blIssued ? 'Акт зафиксирован в журнале SQLite' : 'Выпустить коносамент в журнал'}
+            {issuedSnapshot
+              ? `Акт зафиксирован (${issuedSnapshot.issuedAt})`
+              : blIssuing
+                ? 'Сохранение в SQLite...'
+                : 'Выпустить коносамент в журнал'}
           </button>
           <button type="button" className="btn btn--secondary" onClick={handleCopy}>
             {copied ? <Check size={15} /> : <Copy size={15} />}
@@ -221,6 +253,21 @@ export function CertificateView({
             <span>Скачать .txt</span>
           </button>
         </div>
+
+        {manualCopyText && (
+          <div className="callout callout--warn">
+            <div className="mono-label" style={{ marginBottom: 6 }}>
+              Буфер обмена заблокирован браузером — выделите текст акта вручную:
+            </div>
+            <textarea
+              readOnly
+              className="custom-textarea"
+              value={manualCopyText}
+              onFocus={(e) => e.currentTarget.select()}
+              rows={8}
+            />
+          </div>
+        )}
       </div>
 
       <div className="mono-label" style={{ marginBottom: 8 }}>
@@ -282,7 +329,7 @@ export function CertificateView({
           <button
             type="button"
             className="btn btn--secondary"
-            style={{ minHeight: 36, padding: '4px 10px', fontSize: 12 }}
+            style={{ minHeight: 44, padding: '8px 14px', fontSize: 12 }}
             onClick={onRefreshStats}
             disabled={statsLoading}
           >

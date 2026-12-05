@@ -16,7 +16,7 @@ def utc_today_str() -> str:
 
 
 class Storage:
-    """Thread-safe lightweight SQLite wrapper."""
+    """Thread-safe lightweight SQLite wrapper with WAL and atomic reservation."""
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
@@ -31,6 +31,9 @@ class Storage:
         try:
             yield conn
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -68,28 +71,34 @@ class Storage:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_telemetry_type ON telemetry_events(event_type);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_bl_unique
+                    ON telemetry_events(session_id)
+                    WHERE event_type = 'bl_issued';
                 """
             )
 
-    def get_daily_usage(self, day_utc: str | None = None) -> dict[str, float | int]:
-        day = day_utc or utc_today_str()
-        with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS calls_today,
-                    COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens_today,
-                    COALESCE(SUM(cost_usd), 0.0) AS cost_today_usd
-                FROM llm_calls
-                WHERE day_utc = ?
-                """,
-                (day,),
-            ).fetchone()
+    def _query_daily_usage(self, conn: sqlite3.Connection, day_utc: str) -> dict[str, float | int]:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS calls_today,
+                COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens_today,
+                COALESCE(SUM(cost_usd), 0.0) AS cost_today_usd
+            FROM llm_calls
+            WHERE day_utc = ?
+            """,
+            (day_utc,),
+        ).fetchone()
         return {
             "calls_today": int(row["calls_today"]),
             "tokens_today": int(row["tokens_today"]),
             "cost_today_usd": round(float(row["cost_today_usd"]), 6),
         }
+
+    def get_daily_usage(self, day_utc: str | None = None) -> dict[str, float | int]:
+        day = day_utc or utc_today_str()
+        with self._connect() as conn:
+            return self._query_daily_usage(conn, day)
 
     def count_recent_ip_calls(self, ip_hash: str, since_iso: str) -> int:
         with self._connect() as conn:
@@ -101,12 +110,101 @@ class Storage:
                 """,
                 (ip_hash, since_iso),
             ).fetchone()
-        return int(row["cnt"])
+            return int(row["cnt"])
 
-    def log_llm_call(
+    def reserve_llm_call(
         self,
         *,
         ip_hash: str,
+        since_iso: str,
+        ip_hourly_limit: int,
+        daily_max_calls: int,
+        daily_budget_usd: float,
+        kill_switch: bool,
+        model: str,
+        mode: str,
+        reserve_input_tokens: int,
+        reserve_output_tokens: int,
+        reserve_cost_usd: float,
+    ) -> tuple[str, int | None, dict[str, float | int]]:
+        """
+        Atomically check IP rate limit + Budget Guard and reserve a slot in llm_calls
+        using BEGIN IMMEDIATE so concurrent requests cannot overspend limits.
+        Returns (gate_status, reserved_row_id, usage_dict).
+        """
+        day = utc_today_str()
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            usage = self._query_daily_usage(conn, day)
+
+            recent_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM llm_calls
+                WHERE ip_hash = ? AND created_at >= ?
+                """,
+                (ip_hash, since_iso),
+            ).fetchone()
+            recent_calls = int(recent_row["cnt"])
+
+            if recent_calls >= ip_hourly_limit:
+                conn.execute("ROLLBACK;")
+                return "rate_limited", None, usage
+
+            if kill_switch:
+                conn.execute("ROLLBACK;")
+                return "demurrage", None, usage
+
+            calls_today = int(usage["calls_today"])
+            cost_today = float(usage["cost_today_usd"])
+            if (
+                calls_today >= daily_max_calls
+                or cost_today >= daily_budget_usd
+                or (cost_today + reserve_cost_usd) > daily_budget_usd
+            ):
+                conn.execute("ROLLBACK;")
+                return "demurrage", None, usage
+
+            cur = conn.execute(
+                """
+                INSERT INTO llm_calls (
+                    created_at, day_utc, ip_hash, model, mode,
+                    input_tokens, output_tokens, cost_usd, confidence, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    day,
+                    ip_hash,
+                    model,
+                    mode,
+                    reserve_input_tokens,
+                    reserve_output_tokens,
+                    round(reserve_cost_usd, 6),
+                    0.0,
+                    "reserved",
+                ),
+            )
+            row_id = int(cur.lastrowid)
+            usage_after = self._query_daily_usage(conn, day)
+            conn.execute("COMMIT;")
+            return "allowed", row_id, usage_after
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def finalize_llm_call(
+        self,
+        row_id: int,
+        *,
         model: str,
         mode: str,
         input_tokens: int,
@@ -118,15 +216,12 @@ class Storage:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO llm_calls (
-                    created_at, day_utc, ip_hash, model, mode,
-                    input_tokens, output_tokens, cost_usd, confidence, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE llm_calls
+                SET model = ?, mode = ?, input_tokens = ?, output_tokens = ?,
+                    cost_usd = ?, confidence = ?, status = ?
+                WHERE id = ?
                 """,
                 (
-                    utc_now_iso(),
-                    utc_today_str(),
-                    ip_hash,
                     model,
                     mode,
                     input_tokens,
@@ -134,6 +229,7 @@ class Storage:
                     round(cost_usd, 6),
                     confidence,
                     status,
+                    row_id,
                 ),
             )
 
@@ -146,8 +242,19 @@ class Storage:
         score: int | None = None,
         max_score: int | None = None,
         verdict: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self._connect() as conn:
+            if event_type == "bl_issued":
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO telemetry_events (
+                        created_at, session_id, event_type, clause_id, score, max_score, verdict
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (utc_now_iso(), session_id, event_type, clause_id, score, max_score, verdict),
+                )
+                return cur.rowcount > 0
+
             conn.execute(
                 """
                 INSERT INTO telemetry_events (
@@ -156,6 +263,7 @@ class Storage:
                 """,
                 (utc_now_iso(), session_id, event_type, clause_id, score, max_score, verdict),
             )
+            return True
 
     def get_stats(self) -> dict:
         with self._connect() as conn:

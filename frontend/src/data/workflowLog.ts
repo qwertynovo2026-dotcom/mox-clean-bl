@@ -72,6 +72,23 @@ export const WORKLOG_STAGES: WorklogStage[] = [
       'Табличные раскладки в манифесте и коде дефектов переведены в вертикальные карточки для узких экранов Telegram.',
       'Исправлен конфликт специфичности .nav-tab:hover / .nav-tab--active и перенос состояния игры дефектов в App.tsx.',
     ],
-    verification: 'tsc -b && vite build, pytest (7/7), docker compose config -q, браузерный прогон 1280×800 и 375×812.',
+    verification: 'tsc -b && vite build, pytest, docker compose config -q, браузерный прогон 1280×800 и 375×812.',
+  },
+  {
+    stage: 'Этап 4 · Кросс-аудит, фиксы P0/P1 и Docker Compose',
+    date: '05.12.2026',
+    duration: '~1.5 ч',
+    tools: 'ChatGPT (аудит), Antigravity, pytest (MockTransport), Docker Compose',
+    status: 'active',
+    summary:
+      'Проведён независимый аудит ревизии d88be8f, собраны контейнеры в Docker Compose и закрыты 3 P0 и ключевые P1 в бэкенде и React UI.',
+    humanVsAi:
+      'Человек запустил внешний аудит и отобрал фиксы без оверинжиниринга; агент подтвердил баги по коду, реализовал исправления и добавил тесты с MockTransport.',
+    realFixes: [
+      'Исправлен скрытый KeyError в SYSTEM_PROMPT_TEMPLATE.format() — вызов LLM теперь доходит до провайдера и покрыт MockTransport-тестом.',
+      'Закрыто ложное снятие оговорки по 1 ключевому слову («Какая зарплата?»), введена валидация VALID_FACT_IDS и атомарное резервирование бюджета в SQLite (BEGIN IMMEDIATE).',
+      'Исправлены доверие X-Real-IP за Nginx, идемпотентность bl_issued, гонка в Оговорке №5, сброс игры дефектов и fallback буфера обмена.',
+    ],
+    verification: 'Расширенный pytest, npm run build и пересборка Docker Compose.',
   },
 ];

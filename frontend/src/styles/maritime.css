@@ -670,6 +670,10 @@ a {
     padding: 10px 8px;
     font-size: 11px;
   }
+  .code-window--interactive {
+    padding: 8px 4px;
+    font-size: 10.5px;
+  }
 }
 
 .lead-note {

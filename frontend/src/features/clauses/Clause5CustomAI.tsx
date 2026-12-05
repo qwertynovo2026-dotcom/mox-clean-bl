@@ -1,13 +1,13 @@
-import { useState } from 'react';
 import { StampBadge } from '../../components/StampBadge';
-import { inspectCustomObjection } from '../../lib/api';
-import type { BudgetSnapshot, CustomInspectResponse, StampKind } from '../../types/inspection';
+import type { CustomInspectResponse, StampKind } from '../../types/inspection';
 
 interface Clause5CustomAIProps {
-  onBudgetUpdate: (budget: BudgetSnapshot) => void;
-  onResult: (result: CustomInspectResponse, question: string) => void;
+  questionInput: string;
+  onQuestionInputChange: (next: string) => void;
+  loading: boolean;
+  errorMsg: string | null;
+  onSubmitCustom: (question: string) => Promise<void>;
   lastResult: CustomInspectResponse | null;
-  lastQuestion: string;
 }
 
 const PRESET_QUESTIONS = [
@@ -17,34 +17,17 @@ const PRESET_QUESTIONS = [
 ];
 
 export function Clause5CustomAI({
-  onBudgetUpdate,
-  onResult,
+  questionInput,
+  onQuestionInputChange,
+  loading,
+  errorMsg,
+  onSubmitCustom,
   lastResult,
-  lastQuestion,
 }: Clause5CustomAIProps) {
-  const [question, setQuestion] = useState(lastQuestion || '');
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = question.trim();
-    if (trimmed.length < 5) {
-      setErrorMsg('Введите вопрос длиной не менее 5 символов.');
-      return;
-    }
-
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const response = await inspectCustomObjection(trimmed);
-      onBudgetUpdate(response.budget);
-      onResult(response, trimmed);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Ошибка запроса к /api/inspect/custom');
-    } finally {
-      setLoading(false);
-    }
+    if (loading) return;
+    await onSubmitCustom(questionInput);
   };
 
   const resolveStampKind = (status: CustomInspectResponse['status']): StampKind => {
@@ -69,7 +52,8 @@ export function Clause5CustomAI({
             key={preset}
             type="button"
             className="chip-btn"
-            onClick={() => setQuestion(preset)}
+            disabled={loading}
+            onClick={() => onQuestionInputChange(preset)}
           >
             {preset}
           </button>
@@ -83,9 +67,10 @@ export function Clause5CustomAI({
         <textarea
           id="custom-objection-input"
           className="custom-textarea"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
+          value={questionInput}
+          onChange={(e) => onQuestionInputChange(e.target.value)}
           maxLength={500}
+          disabled={loading}
           placeholder="Например: Как контролируется расход токенов и что происходит при падении LLM API?"
         />
 
@@ -99,7 +84,7 @@ export function Clause5CustomAI({
           <button type="submit" className="btn" disabled={loading}>
             {loading ? 'Проверка Budget Guard и базы фактов...' : 'Отправить запрос инспектора'}
           </button>
-          <span className="mono-label">{question.trim().length} / 500</span>
+          <span className="mono-label">{questionInput.trim().length} / 500</span>
         </div>
       </form>
 

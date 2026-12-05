@@ -1,16 +1,25 @@
-"""Server-side custom objection inspector with Budget Guard and 95% confidence gate."""
+"""Server-side custom objection inspector with atomic Budget Guard and 95% confidence gate."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
 import httpx
 
-from app.budget_guard import check_budget, estimate_cost_usd, estimate_tokens
+from app.budget_guard import (
+    BudgetSnapshot,
+    check_budget,
+    estimate_cost_usd,
+    estimate_reserve_cost_usd,
+    estimate_tokens,
+    evaluate_budget_snapshot,
+)
 from app.config import Settings
-from app.facts_kb import build_facts_prompt_block, match_facts_deterministically
+from app.facts_kb import VALID_FACT_IDS, build_facts_prompt_block, match_facts_deterministically
 from app.storage import Storage
 
 SYSTEM_PROMPT_TEMPLATE = """Ты — проверяющий инспекторский модуль на сайте-коносаменте кандидата Геннадия Шендеровского для студии MOX.
@@ -22,31 +31,63 @@ SYSTEM_PROMPT_TEMPLATE = """Ты — проверяющий инспекторс
 3. Оцени свою уверенность (confidence от 0.0 до 1.0), что ответ полностью опирается на факты ниже.
    Если вопрос требует данных, которых нет в фактах (например: знание редкого фреймворка, личные предпочтения, тестовые сроки, детали, которых нет в базе), ставь confidence ниже 0.90 и прямо напиши, что это нужно обсудить на созвоне.
 4. Верни СТРОГО валидный JSON без markdown-обёрток вида:
-   {"answer": "...", "confidence": 0.96, "matched_facts": ["F1_..."]}
+   {"answer": "...", "confidence": 0.96, "matched_facts": ["F1_EXPERIENCE_HONESTY"]}
 
 ПРОВЕРЕННЫЕ ФАКТЫ:
 {facts}
 """
 
-JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+MAX_OUTPUT_TOKENS = 350
 
 
 def hash_ip(ip: str) -> str:
     return hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
 
 
-def _extract_json_payload(raw_text: str) -> dict[str, Any]:
-    match = JSON_BLOCK_RE.search(raw_text.strip())
-    if not match:
-        raise ValueError("LLM response did not contain JSON object")
-    data = json.loads(match.group(0))
-    if not isinstance(data, dict) or "answer" not in data or "confidence" not in data:
-        raise ValueError("LLM JSON missing required fields")
-    return data
+def _extract_json_payload(raw_text: str) -> tuple[str, float, list[str]]:
+    cleaned = raw_text.strip()
+    fence_match = FENCE_RE.match(cleaned)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("LLM JSON payload must be an object")
+
+    raw_answer = data.get("answer")
+    if not isinstance(raw_answer, str) or not raw_answer.strip():
+        raise ValueError("LLM JSON missing non-empty 'answer'")
+
+    raw_conf = data.get("confidence")
+    if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
+        raise ValueError("LLM JSON 'confidence' must be numeric")
+    confidence = float(raw_conf)
+    if not math.isfinite(confidence) or confidence < 0.0 or confidence > 1.0:
+        raise ValueError("LLM JSON 'confidence' out of [0.0, 1.0]")
+
+    raw_matched = data.get("matched_facts")
+    if raw_matched is None:
+        matched_list: list[str] = []
+    elif isinstance(raw_matched, list) and all(isinstance(item, str) for item in raw_matched):
+        matched_list = [item.strip() for item in raw_matched if item.strip()]
+    else:
+        raise ValueError("LLM JSON 'matched_facts' must be a list of strings")
+
+    return raw_answer.strip(), confidence, matched_list
 
 
-async def _call_llm_api(settings: Settings, question: str) -> tuple[str, float, list[str], int, int]:
-    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(facts=build_facts_prompt_block())
+def _build_system_prompt() -> str:
+    # Use literal replacement so JSON braces inside SYSTEM_PROMPT_TEMPLATE never raise KeyError.
+    return SYSTEM_PROMPT_TEMPLATE.replace("{facts}", build_facts_prompt_block())
+
+
+async def _call_llm_api(
+    settings: Settings,
+    question: str,
+    system_prompt: str,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[str, float, list[str], int, int]:
     headers = {
         "Authorization": f"Bearer {settings.llm_api_key}",
         "Content-Type": "application/json",
@@ -54,7 +95,7 @@ async def _call_llm_api(settings: Settings, question: str) -> tuple[str, float, 
     payload = {
         "model": settings.llm_model,
         "temperature": 0.1,
-        "max_tokens": 350,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": question},
@@ -62,19 +103,49 @@ async def _call_llm_api(settings: Settings, question: str) -> tuple[str, float, 
     }
 
     url = f"{settings.llm_base_url}/chat/completions"
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    client_kwargs: dict[str, Any] = {"timeout": 15.0}
+    if http_transport is not None:
+        client_kwargs["transport"] = http_transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
         response = await client.post(url, headers=headers, json=payload)
         response.raise_for_status()
         body = response.json()
 
-    content = body["choices"][0]["message"]["content"]
-    parsed = _extract_json_payload(content)
-    usage = body.get("usage") or {}
-    in_tokens = int(usage.get("prompt_tokens") or estimate_tokens(system_prompt + question))
-    out_tokens = int(usage.get("completion_tokens") or estimate_tokens(content))
-    confidence = max(0.0, min(1.0, float(parsed["confidence"])))
-    matched = parsed.get("matched_facts") or []
-    return str(parsed["answer"]).strip(), confidence, [str(x) for x in matched], in_tokens, out_tokens
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("LLM response missing choices")
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("LLM response missing message content")
+
+    answer, confidence, matched_facts = _extract_json_payload(content)
+
+    usage = body.get("usage")
+    usage_dict = usage if isinstance(usage, dict) else {}
+    raw_in = usage_dict.get("prompt_tokens")
+    raw_out = usage_dict.get("completion_tokens")
+    in_tokens = (
+        int(raw_in)
+        if isinstance(raw_in, int) and not isinstance(raw_in, bool) and raw_in >= 0
+        else estimate_tokens(system_prompt + question)
+    )
+    out_tokens = (
+        int(raw_out)
+        if isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out >= 0
+        else estimate_tokens(content)
+    )
+    return answer, confidence, matched_facts, in_tokens, out_tokens
+
+
+def _snapshot_from_usage(settings: Settings, usage: dict[str, float | int]) -> BudgetSnapshot:
+    return evaluate_budget_snapshot(
+        settings,
+        calls_today=int(usage["calls_today"]),
+        tokens_today=int(usage["tokens_today"]),
+        cost_today=float(usage["cost_today_usd"]),
+    )
 
 
 async def inspect_custom_objection(
@@ -83,15 +154,42 @@ async def inspect_custom_objection(
     storage: Storage,
     question: str,
     client_ip: str,
+    http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
-    """Evaluate a custom inspector objection with rate limits, Budget Guard, and 95% confidence gate."""
+    """Evaluate a custom inspector objection with atomic Budget Guard and 95% confidence gate."""
     ip_h = hash_ip(client_ip)
-
-    # 1. Per-IP hourly anti-spam guard
     one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-    recent_calls = storage.count_recent_ip_calls(ip_h, one_hour_ago)
-    if recent_calls >= settings.ip_hourly_limit:
-        budget_snap = check_budget(settings, storage)
+
+    has_real_key = bool(settings.llm_api_key and settings.llm_api_key != "your_api_key_here")
+    system_prompt = _build_system_prompt() if has_real_key else ""
+    reserve_in_tokens = estimate_tokens(system_prompt + question) if has_real_key else estimate_tokens(question)
+    reserve_out_tokens = MAX_OUTPUT_TOKENS if has_real_key else 0
+    reserve_model = settings.llm_model if has_real_key else "local-facts-guard"
+    reserve_mode = "llm" if has_real_key else "facts_guard_fallback"
+    reserve_cost = (
+        estimate_reserve_cost_usd(settings.llm_model, reserve_in_tokens, MAX_OUTPUT_TOKENS)
+        if has_real_key
+        else 0.0
+    )
+
+    gate_status, reserved_row_id, usage_snapshot = await asyncio.to_thread(
+        storage.reserve_llm_call,
+        ip_hash=ip_h,
+        since_iso=one_hour_ago,
+        ip_hourly_limit=settings.ip_hourly_limit,
+        daily_max_calls=settings.daily_max_calls,
+        daily_budget_usd=settings.daily_budget_usd,
+        kill_switch=settings.kill_switch,
+        model=reserve_model,
+        mode=reserve_mode,
+        reserve_input_tokens=reserve_in_tokens,
+        reserve_output_tokens=reserve_out_tokens,
+        reserve_cost_usd=reserve_cost,
+    )
+
+    budget_snap = _snapshot_from_usage(settings, usage_snapshot)
+
+    if gate_status == "rate_limited":
         return {
             "status": "rate_limited",
             "stamp": "ДЕМЕРЕДЖ",
@@ -105,48 +203,70 @@ async def inspect_custom_objection(
             "budget": budget_snap.to_dict(),
         }
 
-    # 2. Budget Guard / Kill Switch check
-    budget_before = check_budget(settings, storage)
-    if not budget_before.allowed:
+    if gate_status == "demurrage" or reserved_row_id is None:
         return {
             "status": "demurrage",
             "stamp": "ДЕМЕРЕДЖ",
             "stamp_sub": "лимит токенов на сегодня исчерпан · kill switch сработал · приходите завтра или звоните",
-            "answer": f"Сработал предохранитель бюджета: {budget_before.reason}",
+            "answer": f"Сработал предохранитель бюджета: {budget_snap.reason}",
             "confidence": 0.0,
             "matched_facts": [],
             "tokens_used": 0,
             "cost_usd": 0.0,
             "mode": "budget_guard",
-            "budget": budget_before.to_dict(),
+            "budget": budget_snap.to_dict(),
         }
-
-    # 3. Call LLM if API key is configured, otherwise deterministic facts-base fallback
-    has_real_key = bool(settings.llm_api_key and settings.llm_api_key != "your_api_key_here")
-    mode = "llm"
-    model_used = settings.llm_model
 
     if has_real_key:
         try:
-            answer, confidence, matched_facts, in_tok, out_tok = await _call_llm_api(settings, question)
-        except Exception:
-            answer, confidence, matched_facts = match_facts_deterministically(question)
-            in_tok = estimate_tokens(question)
-            out_tok = estimate_tokens(answer)
-            mode = "facts_guard_fallback"
-            model_used = "local-facts-guard"
+            raw_answer, raw_confidence, raw_matched, in_tok, out_tok = await _call_llm_api(
+                settings,
+                question,
+                system_prompt,
+                http_transport=http_transport,
+            )
+            valid_matched = [fid for fid in raw_matched if fid in VALID_FACT_IDS]
+            has_unknown_fact = any(fid not in VALID_FACT_IDS for fid in raw_matched)
+            mode = "llm"
+            model_used = settings.llm_model
+            cost_usd = estimate_cost_usd(model_used, in_tok, out_tok)
+
+            if raw_confidence >= settings.confidence_threshold and valid_matched and not has_unknown_fact:
+                confidence = raw_confidence
+                answer = raw_answer
+                matched_facts = valid_matched
+            else:
+                confidence = min(raw_confidence, 0.85)
+                matched_facts = valid_matched
+                answer = (
+                    "Уверенность ответа по зафиксированной базе фактов ниже порога 95% или вопрос "
+                    "требует уточнений за рамками коносамента. Чтобы не выдумывать, выношу этот пункт на созвон."
+                )
+        except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError):
+            # External attempt was made; preserve conservative reserved cost so Budget Guard cannot leak.
+            in_tok = reserve_in_tokens
+            out_tok = reserve_out_tokens
+            cost_usd = reserve_cost
+            mode = "llm_error_fallback"
+            model_used = settings.llm_model
+            confidence = 0.0
+            matched_facts = []
+            answer = (
+                "Внешний AI-провайдер временно недоступен или вернул некорректный формат ответа. "
+                "Чтобы не додумывать, выношу этот вопрос на созвон."
+            )
     else:
         answer, confidence, matched_facts = match_facts_deterministically(question)
         in_tok = estimate_tokens(question)
         out_tok = estimate_tokens(answer)
+        cost_usd = 0.0
         mode = "facts_guard_fallback"
         model_used = "local-facts-guard"
 
-    cost_usd = estimate_cost_usd(model_used, in_tok, out_tok)
     total_tokens = in_tok + out_tok
 
-    # 4. Enforce 95% confidence gate (Human-in-the-Loop)
-    if confidence >= settings.confidence_threshold:
+    # Compare raw float confidence BEFORE rounding so 0.9499 stays strictly below 0.95.
+    if confidence >= settings.confidence_threshold and matched_facts:
         status = "cleared"
         stamp = "ФРАХТ ОПЛАЧЕН"
         stamp_sub = f"FREIGHT PREPAID · {total_tokens} токенов · ${cost_usd:.5f}"
@@ -154,14 +274,10 @@ async def inspect_custom_objection(
         status = "needs_call"
         stamp = "ПОДЛЕЖИТ ОБСУЖДЕНИЮ НА СОЗВОНЕ"
         stamp_sub = f"subject to call · уверенность {int(round(confidence * 100))}% (ниже 95%)"
-        if has_real_key:
-            answer = (
-                f"Уверенность ответа по базе фактов ниже порога 95% ({int(round(confidence * 100))}%). "
-                "Чтобы не выдумывать, выношу этот пункт на созвон. Предварительно: " + answer
-            )
 
-    storage.log_llm_call(
-        ip_hash=ip_h,
+    await asyncio.to_thread(
+        storage.finalize_llm_call,
+        reserved_row_id,
         model=model_used,
         mode=mode,
         input_tokens=in_tok,
@@ -171,7 +287,7 @@ async def inspect_custom_objection(
         status=status,
     )
 
-    budget_after = check_budget(settings, storage)
+    budget_after = await asyncio.to_thread(check_budget, settings, storage)
     return {
         "status": status,
         "stamp": stamp,
