@@ -1,0 +1,33 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+dist/
+*.tsbuildinfo
+
+# Agent scratch & logs
+.agent/tmp/
+.trash/
+test-results/
+playwright-report/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

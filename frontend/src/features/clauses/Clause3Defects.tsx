@@ -1,0 +1,165 @@
+import { StampBadge } from '../../components/StampBadge';
+import { DEFECT_ROUNDS } from '../../data/defects';
+
+interface Clause3DefectsProps {
+  started: boolean;
+  roundIndex: number;
+  answers: Record<string, number>;
+  onStartGame: () => void;
+  onSelectLine: (roundId: string, lineNum: number) => void;
+  onChangeRound: (nextIndex: number) => void;
+}
+
+export function Clause3Defects({
+  started,
+  roundIndex,
+  answers,
+  onStartGame,
+  onSelectLine,
+  onChangeRound,
+}: Clause3DefectsProps) {
+  const totalRounds = DEFECT_ROUNDS.length;
+  const currentRound = DEFECT_ROUNDS[roundIndex];
+  const chosenLine = currentRound ? answers[currentRound.id] : undefined;
+  const isAnswered = chosenLine !== undefined;
+  const isFinished = Object.keys(answers).length === totalRounds && started;
+
+  const computedScore = DEFECT_ROUNDS.reduce((sum, round) => {
+    return sum + (answers[round.id] === round.defectLine ? 1 : 0);
+  }, 0);
+
+  return (
+    <div className="clause-body">
+      <p className="lead-note">
+        <strong>Ядро проверки для MOX:</strong> быстрая генерация AI экономит часы, но без
+        инженерного досмотра пропускает уязвимости и тихие логические баги. Ниже —{' '}
+        <strong>{totalRounds} раундов</strong>. Нажмите прямо на номер/строку кода, в которой
+        спрятан дефект:
+      </p>
+
+      {!started && (
+        <div className="btn-row">
+          <button type="button" className="btn" onClick={onStartGame}>
+            Начать досмотр груза ({totalRounds} раундов)
+          </button>
+        </div>
+      )}
+
+      {started && currentRound && (
+        <>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <StampBadge kind="open_on_receipt" />
+            <span className="mono-label">
+              Раунд {currentRound.index} / {totalRounds} · Счёт инспектора: {computedScore}
+            </span>
+          </div>
+
+          <div className="detail-panel">
+            <div className="detail-meta">{currentRound.sourceTag}</div>
+            <div style={{ fontWeight: 700, fontSize: '15px' }}>{currentRound.title}</div>
+            <p className="lead-note" style={{ fontSize: '13.5px' }}>
+              {currentRound.context}
+            </p>
+
+            <div className="code-window code-window--interactive" role="group" aria-label="Нажмите на строку с дефектом">
+              {currentRound.codeLines.map((line) => {
+                if (!line.code.trim()) {
+                  return (
+                    <div key={line.num} className="code-line-spacer" aria-hidden="true">
+                      <span className="code-num">{line.num}</span>
+                      <span className="code-text">&nbsp;</span>
+                    </div>
+                  );
+                }
+
+                const isDefect = line.num === currentRound.defectLine;
+                const isSelected = chosenLine === line.num;
+                let stateClass = '';
+                if (isAnswered) {
+                  if (isDefect) stateClass = 'code-line-btn--defect';
+                  else if (isSelected) stateClass = 'code-line-btn--wrong';
+                }
+
+                return (
+                  <button
+                    key={line.num}
+                    type="button"
+                    className={`code-line-btn ${stateClass}`}
+                    onClick={() => !isAnswered && onSelectLine(currentRound.id, line.num)}
+                    disabled={isAnswered}
+                    aria-label={`Строка ${line.num}: ${line.code}`}
+                  >
+                    <span className="code-num">{line.num}</span>
+                    <span className="code-text">{line.code}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isAnswered && (
+              <div className="detail-meta">
+                Подсказка: кликните по конкретной строке кода выше, чтобы поставить пломбу на дефект.
+              </div>
+            )}
+
+            {isAnswered && (
+              <div className="callout callout--ok">
+                <div>
+                  <strong>
+                    {chosenLine === currentRound.defectLine
+                      ? 'Верно, дефект пойман!'
+                      : `Мимо (выбрана строка ${chosenLine}) — дефект в строке ${currentRound.defectLine}.`}
+                  </strong>{' '}
+                  {currentRound.aiTrapReason}
+                </div>
+                <div style={{ marginTop: 6 }}>
+                  <strong>Исправление:</strong> {currentRound.controlFix}
+                </div>
+                {currentRound.demurrageLink && (
+                  <div style={{ marginTop: 8 }}>
+                    <StampBadge
+                      kind="demurrage"
+                      subtitle="связанный штамп: исправленный guard при превышении лимита ставит ДЕМЕРЕДЖ"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="btn-row">
+              {isAnswered && roundIndex < totalRounds - 1 && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onChangeRound(roundIndex + 1)}
+                >
+                  Следующий раунд ({roundIndex + 2}/{totalRounds})
+                </button>
+              )}
+
+              {isFinished && (
+                <>
+                  <StampBadge
+                    kind="human_verified"
+                    subtitle={`Human-in-the-Loop · дефектов найдено: ${computedScore} из ${totalRounds}`}
+                  />
+                  <button type="button" className="btn btn--secondary" onClick={onStartGame}>
+                    Пройти досмотр заново
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

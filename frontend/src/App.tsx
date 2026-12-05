@@ -1,0 +1,402 @@
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BillHeader, GuillocheBar } from './components/BillHeader';
+import { TerminalHeader } from './components/TerminalHeader';
+import { CLAUSE_TITLES } from './data/billOfLading';
+import { DEFECT_ROUNDS } from './data/defects';
+import { CertificateView } from './features/certificate/CertificateView';
+import { Clause1Production } from './features/clauses/Clause1Production';
+import { Clause2BriefSim } from './features/clauses/Clause2BriefSim';
+import { Clause3Defects } from './features/clauses/Clause3Defects';
+import { Clause4Protocol } from './features/clauses/Clause4Protocol';
+import { Clause5CustomAI } from './features/clauses/Clause5CustomAI';
+import { CargoManifestView } from './features/manifest/CargoManifestView';
+import { ShipLogView } from './features/worklog/ShipLogView';
+import { fetchBudget, fetchStats, getOrCreateSessionId, postTelemetryEvent } from './lib/api';
+import { formatMaritimeUtc } from './lib/maritimeTime';
+import type {
+  ActiveTab,
+  BudgetSnapshot,
+  ClauseId,
+  ClauseStatus,
+  CustomInspectResponse,
+  StampKind,
+  StatsResponse,
+} from './types/inspection';
+
+const INITIAL_STATUSES: Record<ClauseId, ClauseStatus> = {
+  'clause-1': 'pending',
+  'clause-2': 'pending',
+  'clause-3': 'pending',
+  'clause-4': 'pending',
+  'clause-5': 'pending',
+};
+
+export function App() {
+  const [sessionId] = useState<string>(() => getOrCreateSessionId());
+  const [activeTab, setActiveTab] = useState<ActiveTab>('inspect');
+  const [openClause, setOpenClause] = useState<ClauseId | null>('clause-1');
+  const [clauseStatuses, setClauseStatuses] = useState<Record<ClauseId, ClauseStatus>>(INITIAL_STATUSES);
+
+  const [sealBroken, setSealBroken] = useState(false);
+  const [sealBrokenAt, setSealBrokenAt] = useState<string | null>(null);
+  const [stampTimes, setStampTimes] = useState<Partial<Record<StampKind, string>>>({});
+
+  const [briefStepIndex, setBriefStepIndex] = useState(0);
+  const [briefAnswers, setBriefAnswers] = useState<Record<number, string>>({});
+
+  const [defectGameStarted, setDefectGameStarted] = useState(false);
+  const [defectRoundIndex, setDefectRoundIndex] = useState(0);
+  const [defectAnswers, setDefectAnswers] = useState<Record<string, number>>({});
+  const [defectScore, setDefectScore] = useState<number | null>(null);
+
+  const [customResult, setCustomResult] = useState<CustomInspectResponse | null>(null);
+  const [customQuestion, setCustomQuestion] = useState<string>('');
+
+  const [budget, setBudget] = useState<BudgetSnapshot | null>(null);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [stats, setStats] = useState<StatsResponse | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [blIssued, setBlIssued] = useState(false);
+
+  const loadBudget = useCallback(async () => {
+    try {
+      const snap = await fetchBudget();
+      setBudget(snap);
+      setBudgetError(null);
+    } catch (err) {
+      setBudgetError(err instanceof Error ? err.message : 'offline');
+    }
+  }, []);
+
+  const loadStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const data = await fetchStats();
+      setStats(data);
+    } catch {
+      // Backend might be offline in isolated preview
+    } finally {
+      setStatsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBudget();
+    void loadStats();
+  }, [loadBudget, loadStats]);
+
+  const sendTelemetry = useCallback(
+    (payload: Parameters<typeof postTelemetryEvent>[0]) => {
+      void postTelemetryEvent(payload).catch(() => {
+        // Telemetry never blocks inspection UX
+      });
+    },
+    [],
+  );
+
+  const handleBreakSeal = useCallback(() => {
+    setSealBroken(true);
+    setSealBrokenAt((prev) => prev ?? formatMaritimeUtc());
+    setOpenClause((prev) => prev ?? 'clause-1');
+  }, []);
+
+  const stampNow = useCallback((kind: StampKind) => {
+    const ts = formatMaritimeUtc();
+    setStampTimes((prev) => ({ ...prev, [kind]: ts }));
+  }, []);
+
+  const markClauseCleared = (clauseId: ClauseId) => {
+    if (!sealBroken) handleBreakSeal();
+    setClauseStatuses((prev) => ({ ...prev, [clauseId]: 'cleared' }));
+    if (clauseId === 'clause-1') {
+      stampNow('opened_matches');
+    }
+    sendTelemetry({ session_id: sessionId, event_type: 'clause_inspected', clause_id: clauseId });
+  };
+
+  const handleCompleteDefects = (score: number, maxScore: number) => {
+    setDefectScore(score);
+    stampNow('human_verified');
+    setClauseStatuses((prev) => ({ ...prev, 'clause-3': 'cleared' }));
+    sendTelemetry({
+      session_id: sessionId,
+      event_type: 'defects_completed',
+      score,
+      max_score: maxScore,
+    });
+    sendTelemetry({
+      session_id: sessionId,
+      event_type: 'clause_inspected',
+      clause_id: 'clause-3',
+    });
+  };
+
+  const handleStartDefectGame = () => {
+    if (!sealBroken) handleBreakSeal();
+    setDefectGameStarted(true);
+    stampNow('open_on_receipt');
+    setDefectRoundIndex(0);
+    setDefectAnswers({});
+  };
+
+  const handleSelectBriefOption = (step: number, optionId: string) => {
+    setBriefAnswers((prev) => ({ ...prev, [step]: optionId }));
+  };
+
+  const handleSelectDefectLine = (roundId: string, lineNum: number) => {
+    const nextAnswers = { ...defectAnswers, [roundId]: lineNum };
+    setDefectAnswers(nextAnswers);
+
+    if (Object.keys(nextAnswers).length === DEFECT_ROUNDS.length) {
+      const finalScore = DEFECT_ROUNDS.reduce(
+        (sum, round) => sum + (nextAnswers[round.id] === round.defectLine ? 1 : 0),
+        0,
+      );
+      handleCompleteDefects(finalScore, DEFECT_ROUNDS.length);
+    }
+  };
+
+  const handleCustomResult = (res: CustomInspectResponse, question: string) => {
+    if (!sealBroken) handleBreakSeal();
+    setCustomResult(res);
+    setCustomQuestion(question);
+
+    if (res.status === 'cleared') {
+      stampNow('freight_prepaid');
+      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'cleared' }));
+    } else if (res.status === 'needs_call') {
+      stampNow('subject_to_call');
+      setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'needs_call' }));
+    } else {
+      stampNow('demurrage');
+    }
+
+    sendTelemetry({
+      session_id: sessionId,
+      event_type: 'clause_inspected',
+      clause_id: 'clause-5',
+    });
+  };
+
+  const handleIssueBL = (verdict: 'clean' | 'with_reservations') => {
+    setBlIssued(true);
+    sendTelemetry({
+      session_id: sessionId,
+      event_type: 'bl_issued',
+      verdict,
+    });
+    setTimeout(() => void loadStats(), 250);
+  };
+
+  const clearedCount = useMemo(
+    () => Object.values(clauseStatuses).filter((s) => s === 'cleared').length,
+    [clauseStatuses],
+  );
+  const needsCallCount = useMemo(
+    () => Object.values(clauseStatuses).filter((s) => s === 'needs_call').length,
+    [clauseStatuses],
+  );
+
+  // Build up to 6 dynamic stamps earned in this session
+  const earnedStamps = useMemo(() => {
+    const list: { kind: StampKind; subtitle?: string; stampedAt?: string }[] = [];
+    if (clauseStatuses['clause-1'] === 'cleared') {
+      list.push({ kind: 'opened_matches', stampedAt: stampTimes.opened_matches });
+    }
+    if (defectGameStarted) {
+      list.push({ kind: 'open_on_receipt', stampedAt: stampTimes.open_on_receipt });
+    }
+    if (defectScore !== null) {
+      list.push({
+        kind: 'human_verified',
+        subtitle: `Human-in-the-Loop · дефектов найдено: ${defectScore} из ${DEFECT_ROUNDS.length}`,
+        stampedAt: stampTimes.human_verified,
+      });
+    }
+    if (customResult?.status === 'cleared') {
+      list.push({
+        kind: 'freight_prepaid',
+        subtitle: customResult.stamp_sub,
+        stampedAt: stampTimes.freight_prepaid,
+      });
+    }
+    if (customResult?.status === 'needs_call') {
+      list.push({
+        kind: 'subject_to_call',
+        subtitle: customResult.stamp_sub,
+        stampedAt: stampTimes.subject_to_call,
+      });
+    }
+    if (budget?.demurrage_active || customResult?.status === 'demurrage' || customResult?.status === 'rate_limited') {
+      list.push({
+        kind: 'demurrage',
+        subtitle: budget?.reason,
+        stampedAt: stampTimes.demurrage,
+      });
+    }
+    return list;
+  }, [budget, clauseStatuses, customResult, defectGameStarted, defectScore, stampTimes]);
+
+  const statusTagLabel = (st: ClauseStatus) => {
+    if (st === 'cleared') return 'СНЯТА';
+    if (st === 'needs_call') return 'НА СОЗВОН';
+    return 'НА ДОСМОТРЕ';
+  };
+
+  const clauseOrder: ClauseId[] = ['clause-1', 'clause-2', 'clause-3', 'clause-4', 'clause-5'];
+
+  return (
+    <>
+      <TerminalHeader
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        clearedCount={clearedCount}
+        needsCallCount={needsCallCount}
+        budget={budget}
+        budgetError={budgetError}
+      />
+
+      <main className="page-shell">
+        <div className="guilloche-frame">
+          <div className="paper-fibers" aria-hidden="true" />
+          <div className="bl-watermark" aria-hidden="true">
+            {clearedCount === 5 && needsCallCount === 0 ? 'CLEAN ORIGINAL' : 'ORIGINAL'}
+          </div>
+
+          <BillHeader
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            earnedStamps={earnedStamps}
+            sealBroken={sealBroken}
+            sealBrokenAt={sealBrokenAt}
+            onBreakSeal={handleBreakSeal}
+          />
+
+          {activeTab === 'inspect' && (
+            <section aria-label="Досмотр пяти оговорок">
+              <div className="section-header">
+                <div>
+                  <div className="mono-label">CARGO INSPECTION · CLAUSES 01–05</div>
+                  <h2 className="section-title">Досмотр 5 оговорок к профилю кандидата</h2>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  onClick={() => setActiveTab('certificate')}
+                >
+                  Перейти к финальному коносаменту ({clearedCount}/5)
+                </button>
+              </div>
+
+              <div className="clauses-stack">
+                {clauseOrder.map((id) => {
+                  const meta = CLAUSE_TITLES[id];
+                  const st = clauseStatuses[id];
+                  const isOpen = openClause === id;
+
+                  return (
+                    <article key={id} className={`clause-card clause-card--${st}`}>
+                      <button
+                        type="button"
+                        className="clause-head"
+                        aria-expanded={isOpen}
+                        onClick={() => setOpenClause(isOpen ? null : id)}
+                      >
+                        <span className="clause-head-left">
+                          <span className="clause-index">{meta.code}</span>
+                          <span className={`clause-title ${st === 'cleared' ? 'clause-title--struck' : ''}`}>
+                            {meta.full}
+                          </span>
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <span className={`clause-status-tag clause-status-tag--${st}`}>
+                            {statusTagLabel(st)}
+                          </span>
+                          {isOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+                        </span>
+                      </button>
+
+                      {isOpen && (
+                        <>
+                          {id === 'clause-1' && (
+                            <Clause1Production
+                              isCleared={st === 'cleared'}
+                              onClear={() => markClauseCleared('clause-1')}
+                            />
+                          )}
+                          {id === 'clause-2' && (
+                            <Clause2BriefSim
+                              stepIndex={briefStepIndex}
+                              answers={briefAnswers}
+                              isCleared={st === 'cleared'}
+                              onSelectOption={handleSelectBriefOption}
+                              onChangeStep={setBriefStepIndex}
+                              onClear={() => markClauseCleared('clause-2')}
+                            />
+                          )}
+                          {id === 'clause-3' && (
+                            <Clause3Defects
+                              started={defectGameStarted}
+                              roundIndex={defectRoundIndex}
+                              answers={defectAnswers}
+                              onStartGame={handleStartDefectGame}
+                              onSelectLine={handleSelectDefectLine}
+                              onChangeRound={setDefectRoundIndex}
+                            />
+                          )}
+                          {id === 'clause-4' && (
+                            <Clause4Protocol
+                              isCleared={st === 'cleared'}
+                              onClear={() => markClauseCleared('clause-4')}
+                            />
+                          )}
+                          {id === 'clause-5' && (
+                            <Clause5CustomAI
+                              onBudgetUpdate={setBudget}
+                              onResult={handleCustomResult}
+                              lastResult={customResult}
+                              lastQuestion={customQuestion}
+                            />
+                          )}
+                        </>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'worklog' && <ShipLogView />}
+
+          {activeTab === 'manifest' && <CargoManifestView />}
+
+          {activeTab === 'certificate' && (
+            <CertificateView
+              clauseStatuses={clauseStatuses}
+              defectScore={defectScore}
+              defectMaxScore={DEFECT_ROUNDS.length}
+              customQuestion={customQuestion}
+              customAnswer={customResult?.answer ?? null}
+              stats={stats}
+              statsLoading={statsLoading}
+              onRefreshStats={() => void loadStats()}
+              onIssueBL={handleIssueBL}
+              blIssued={blIssued}
+            />
+          )}
+
+          <footer className="footer-note">
+            <span>МОХ · «Чистый коносамент» · Контейнер MOXU 202612 0 (ISO 6346)</span>
+            <span>Тестовое задание · AI-first Developer для MOX Creative Studio</span>
+          </footer>
+
+          <GuillocheBar bottom />
+        </div>
+      </main>
+    </>
+  );
+}
+
+export default App;
