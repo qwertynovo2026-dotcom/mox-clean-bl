@@ -19,6 +19,7 @@ import {
   getOrCreateSessionId,
   inspectCustomObjection,
   postTelemetryEvent,
+  resetSessionId,
 } from './lib/api';
 import { formatMaritimeUtc } from './lib/maritimeTime';
 import type {
@@ -76,7 +77,7 @@ function saveIssuedSnapshot(sessionId: string, snapshot: IssuedActSnapshot): voi
 }
 
 export function App() {
-  const [sessionId] = useState<string>(() => getOrCreateSessionId());
+  const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspect');
   const [openClause, setOpenClause] = useState<ClauseId | null>('clause-1');
   const [clauseStatuses, setClauseStatuses] = useState<Record<ClauseId, ClauseStatus>>(INITIAL_STATUSES);
@@ -161,6 +162,11 @@ export function App() {
     setSealBroken(true);
     setSealBrokenAt((prev) => prev ?? formatMaritimeUtc());
     setOpenClause((prev) => prev ?? 'clause-1');
+  }, []);
+
+  const handleSelectTab = useCallback((tab: ActiveTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleQuickJumpToClause = useCallback((clauseId: ClauseId) => {
@@ -302,7 +308,7 @@ export function App() {
           nextSnapshot = stored;
         } else {
           const serverText = [
-            `АКТ ДОСМОТРА · КОНОСАМЕНТ · МОХ`,
+            `АКТ ДОСМОТРА · КОНОСАМЕНТ · MOX`,
             `Время фиксации на сервере: ${issuedAt}`,
             `Канонический вердикт сервера: ${canonicalVerdict === 'clean' ? 'CLEAN ON BOARD · ЧИСТЫЙ' : 'ПРИНЯТ С ОГОВОРКАМИ'}`,
             'Локальный снимок сессии был очищен; отображены только данные, подтверждённые сервером.',
@@ -342,6 +348,30 @@ export function App() {
       setBlIssuing(false);
     }
   };
+
+  const handleResetInspection = useCallback(() => {
+    const nextSessionId = resetSessionId();
+    setSessionId(nextSessionId);
+    setClauseStatuses(INITIAL_STATUSES);
+    setSealBroken(false);
+    setSealBrokenAt(null);
+    setStampTimes({});
+    setBriefStepIndex(0);
+    setBriefAnswers({});
+    setDefectGameStarted(false);
+    setDefectRoundIndex(0);
+    setDefectAnswers({});
+    setDefectScore(null);
+    setCustomInput('');
+    setCustomError(null);
+    setCustomResult(null);
+    setCustomQuestion('');
+    setIssuedSnapshot(null);
+    setBlIssueError(null);
+    setActiveTab('inspect');
+    setOpenClause('clause-1');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const clearedCount = useMemo(
     () => Object.values(clauseStatuses).filter((s) => s === 'cleared').length,
@@ -406,7 +436,7 @@ export function App() {
 
       <TerminalHeader
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         clearedCount={clearedCount}
         needsCallCount={needsCallCount}
         budget={budget}
@@ -421,15 +451,33 @@ export function App() {
             {clearedCount === 5 && needsCallCount === 0 ? 'CLEAN ORIGINAL' : 'ORIGINAL'}
           </div>
 
-          <BillHeader
-            activeTab={activeTab}
-            onSelectTab={setActiveTab}
-            earnedStamps={earnedStamps}
-            sealBroken={sealBroken}
-            sealBrokenAt={sealBrokenAt}
-            onBreakSeal={handleBreakSeal}
-            onQuickJumpToClause={handleQuickJumpToClause}
-          />
+          {activeTab === 'inspect' ? (
+            <BillHeader
+              activeTab={activeTab}
+              onSelectTab={handleSelectTab}
+              earnedStamps={earnedStamps}
+              sealBroken={sealBroken}
+              sealBrokenAt={sealBrokenAt}
+              onBreakSeal={handleBreakSeal}
+              onQuickJumpToClause={handleQuickJumpToClause}
+            />
+          ) : (
+            <div className="compact-doc-bar">
+              <div>
+                <div className="mono-label">CLEAN BILL OF LADING · № MOX-BL-2026-1204</div>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                  Контейнер MOXU 202612 0 · Геннадий Шендеровский → MOX Creative Studio
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => handleSelectTab('inspect')}
+              >
+                ← Вернуться к досмотру ({clearedCount}/5)
+              </button>
+            </div>
+          )}
 
           {activeTab === 'inspect' && (
             <section aria-label="Досмотр пяти оговорок">
@@ -501,6 +549,7 @@ export function App() {
                               onStartGame={handleStartDefectGame}
                               onSelectLine={handleSelectDefectLine}
                               onChangeRound={setDefectRoundIndex}
+                              onGoToNext={() => handleQuickJumpToClause('clause-4')}
                             />
                           )}
                           {id === 'clause-4' && (
@@ -525,6 +574,22 @@ export function App() {
                   );
                 })}
               </div>
+
+              <div className="inspect-next-cta">
+                <div>
+                  <div className="mono-label">THREE (3) ORIGINALS · ИТОГОВЫЙ КОНОСАМЕНТ</div>
+                  <div style={{ fontSize: '14px', fontWeight: 600 }}>
+                    3 причины работать со мной и выпуск акта досмотра
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => handleSelectTab('certificate')}
+                >
+                  Открыть Коносамент 1/3–3/3 ({clearedCount}/5) →
+                </button>
+              </div>
             </section>
           )}
 
@@ -546,12 +611,25 @@ export function App() {
               blIssuing={blIssuing}
               blIssueError={blIssueError}
               issuedSnapshot={issuedSnapshot}
+              onResetInspection={handleResetInspection}
             />
           )}
 
           <footer className="footer-note">
-            <span>МОХ · «Чистый коносамент» · Контейнер MOXU 202612 0 (ISO 6346)</span>
-            <span>Тестовое задание · AI-first Developer для MOX Creative Studio</span>
+            <span>MOX · «Чистый коносамент» · Контейнер MOXU 202612 0 (ISO 6346)</span>
+            <span className="footer-links">
+              <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
+                Telegram: @NewVoshod
+              </a>
+              <a href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
+              <a
+                href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
+                target="_blank"
+                rel="noreferrer"
+              >
+                GitHub / AI_WORKLOG.md
+              </a>
+            </span>
           </footer>
 
           <GuillocheBar bottom />

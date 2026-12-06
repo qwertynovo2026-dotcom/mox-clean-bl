@@ -68,6 +68,17 @@ export function getOrCreateSessionId(): string {
   }
 }
 
+export function resetSessionId(): string {
+  const storageKey = 'mox_clean_bl_session_id';
+  const generated = `insp-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+  try {
+    sessionStorage.setItem(storageKey, generated);
+  } catch {
+    // Ignore storage errors
+  }
+  return generated;
+}
+
 function assertValidBudget(data: BudgetSnapshot): BudgetSnapshot {
   if (
     !data ||

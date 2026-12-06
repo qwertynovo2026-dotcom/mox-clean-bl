@@ -33,6 +33,7 @@ interface CertificateViewProps {
   blIssuing: boolean;
   blIssueError: string | null;
   issuedSnapshot: IssuedActSnapshot | null;
+  onResetInspection?: () => void;
 }
 
 const CLAUSE_IDS = Object.keys(CLAUSE_TITLES) as ClauseId[];
@@ -60,7 +61,7 @@ export function formatActPlainText(params: {
   const statusText = (status: ClauseStatus) => {
     if (status === 'cleared') return 'Снята';
     if (status === 'needs_call') return 'На созвон';
-    return 'Не досмотрена';
+    return 'Ожидает досмотра';
   };
 
   const lines = [
@@ -108,6 +109,7 @@ export function CertificateView({
   blIssuing,
   blIssueError,
   issuedSnapshot,
+  onResetInspection,
 }: CertificateViewProps) {
   const [copied, setCopied] = useState(false);
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
@@ -128,7 +130,7 @@ export function CertificateView({
   const statusText = (status: ClauseStatus) => {
     if (status === 'cleared') return 'Снята';
     if (status === 'needs_call') return 'На созвон';
-    return 'Не досмотрена';
+    return 'Ожидает досмотра';
   };
 
   const buildActForIssue = (issuedAt: string, canonicalVerdict: 'clean' | 'with_reservations') =>
@@ -312,6 +314,13 @@ export function CertificateView({
           </div>
         )}
 
+        {!issuedSnapshot && pendingOrCallClauses.length === 5 && (
+          <div className="callout callout--warn">
+            Пока отмечено <strong>0 из 5</strong> оговорок — если выпустить коносамент сейчас, все 5
+            пунктов зафиксируются в этой сессии как требующие проверки на созвоне.
+          </div>
+        )}
+
         <div className="btn-row">
           <button
             type="button"
@@ -333,6 +342,11 @@ export function CertificateView({
             <Download size={15} />
             <span>Скачать .txt</span>
           </button>
+          {issuedSnapshot && onResetInspection && (
+            <button type="button" className="btn btn--secondary" onClick={onResetInspection}>
+              Начать новый досмотр
+            </button>
+          )}
         </div>
 
         {manualCopyText && (
@@ -443,6 +457,30 @@ export function CertificateView({
         ) : (
           <div className="detail-meta">Статистика загрузится при активном FastAPI backend.</div>
         )}
+      </div>
+
+      <div className="detail-panel" style={{ marginTop: 16 }}>
+        <div className="mono-label">КОНТАКТЫ И КОД ПРОЕКТА</div>
+        <div className="footer-links">
+          <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
+            Telegram: @NewVoshod
+          </a>
+          <a href="mailto:gennadiynovo@gmail.com">Email: gennadiynovo@gmail.com</a>
+          <a
+            href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub: mox-clean-bl
+          </a>
+          <a
+            href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl/blob/main/AI_WORKLOG.md"
+            target="_blank"
+            rel="noreferrer"
+          >
+            AI_WORKLOG.md
+          </a>
+        </div>
       </div>
     </section>
   );

@@ -8,6 +8,7 @@ interface Clause3DefectsProps {
   onStartGame: () => void;
   onSelectLine: (roundId: string, lineNum: number) => void;
   onChangeRound: (nextIndex: number) => void;
+  onGoToNext?: () => void;
 }
 
 export function isDefectLineMatch(
@@ -25,12 +26,14 @@ export function Clause3Defects({
   onStartGame,
   onSelectLine,
   onChangeRound,
+  onGoToNext,
 }: Clause3DefectsProps) {
   const totalRounds = DEFECT_ROUNDS.length;
   const currentRound = DEFECT_ROUNDS[roundIndex];
   const chosenLine = currentRound ? answers[currentRound.id] : undefined;
   const isAnswered = chosenLine !== undefined;
-  const isFinished = Object.keys(answers).length === totalRounds && started;
+  const answeredCount = Object.keys(answers).length;
+  const isFinished = answeredCount === totalRounds && started;
 
   const computedScore = DEFECT_ROUNDS.reduce((sum, round) => {
     return sum + (isDefectLineMatch(round, answers[round.id]) ? 1 : 0);
@@ -68,6 +71,33 @@ export function Clause3Defects({
             <span className="mono-label">
               Раунд {currentRound.index} / {totalRounds} · Счёт инспектора: {computedScore}
             </span>
+          </div>
+
+          <div className="round-pills" role="navigation" aria-label="Раунды игры дефектов">
+            {DEFECT_ROUNDS.map((round, idx) => {
+              const roundAns = answers[round.id];
+              const unlocked = idx <= answeredCount || roundAns !== undefined || idx === roundIndex;
+              const isCurrent = idx === roundIndex;
+              let stateCls = '';
+              if (roundAns !== undefined) {
+                stateCls = isDefectLineMatch(round, roundAns)
+                  ? 'round-pill--ok'
+                  : 'round-pill--wrong';
+              }
+              return (
+                <button
+                  key={round.id}
+                  type="button"
+                  className={`round-pill ${isCurrent ? 'round-pill--active' : ''} ${stateCls}`}
+                  disabled={!unlocked}
+                  onClick={() => onChangeRound(idx)}
+                  aria-current={isCurrent ? 'step' : undefined}
+                >
+                  Р{round.index}
+                  {roundAns !== undefined ? (isDefectLineMatch(round, roundAns) ? ' ✓' : ' ×') : ''}
+                </button>
+              );
+            })}
           </div>
 
           <div className="detail-panel">
@@ -159,6 +189,11 @@ export function Clause3Defects({
                     kind="human_verified"
                     subtitle={`Human-in-the-Loop · дефектов найдено: ${computedScore} из ${totalRounds}`}
                   />
+                  {onGoToNext && (
+                    <button type="button" className="btn" onClick={onGoToNext}>
+                      Перейти к Оговорке №4 →
+                    </button>
+                  )}
                   <button type="button" className="btn btn--secondary" onClick={onStartGame}>
                     Пройти досмотр заново
                   </button>

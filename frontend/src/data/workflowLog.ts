@@ -98,7 +98,7 @@ export const WORKLOG_STAGES: WorklogStage[] = [
   {
     stage: 'Этап 4 · Многораундовый аудит (ChatGPT + Codex), фиксы и Docker',
     date: '05.12.2026',
-    duration: '~2.5 ч',
+    duration: '~2 ч',
     tools: 'ChatGPT + Codex (3 раунда аудита), Antigravity, pytest (MockTransport), Docker Compose',
     status: 'done',
     summary:
@@ -126,7 +126,8 @@ export const WORKLOG_STAGES: WorklogStage[] = [
       'Отладили подключение живого ключа: пересоздание контейнера, переход с CCode (403 plan_required) на anymodel.org, нормализация /chat/completions и добавление ds/deepseek-v4.1-flash в Budget Guard.',
       'Внедрён пост-валидатор is_grounded_llm_answer в facts_kb.py (блокирует выдуманные числа/бренды) и добавлен предлог «про» в STOPWORDS; на index.html выставлен Cache-Control: no-store.',
       'Добавлена воздушная стартовая карточка «Итак, куда вы попали» (кнопка «Куда я попал?» в шапке, без тёмного канта и внутреннего скроллбара, масштабируется через clamp), все 5 быстрых кнопок №1–№5 под пломбой, увеличены мобильные шрифты и возвращена 2-колоночная таблица бланка.',
+      'Закрыты замечания аудита Gemini Neon: «ты»-формы в STOPWORDS facts_kb.py (без ослабления anti-hallucination gate), сворачивание BillHeader на остальных вкладках, контакты Telegram/email/GitHub в сертификате и футере, отключение sticky на мобильной шапке, сброс досмотра при 0/5, навигация по раундам дефектов, опечатки и очистка telemetry_rate_limits.',
     ],
-    verification: '19/19 pytest, npm run build, живые HTTPS-ответы ds/deepseek-v4.1-flash (Q1 стек cleared + Q3 RPS needs_call), ручная проверка ПК/телефон (без скролла на 1280×680 и 375×812).',
+    verification: '20/20 pytest, npm run build, живые HTTPS-ответы ds/deepseek-v4.1-flash (Q1 стек cleared + Q3 RPS needs_call), ручная проверка ПК/телефон (без скролла на 1280×680 и 375×812).',
   },
 ];

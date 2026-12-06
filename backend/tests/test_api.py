@@ -732,3 +732,24 @@ def test_live_llm_sanitizer_blocks_hallucinated_numbers_and_speculation(tmp_path
     r2 = client.post("/api/inspect/custom", json={"question": "Какой пиковый RPS выдерживает система?"}).json()
     assert r2["status"] == "needs_call"
     assert "1200" not in r2["answer"]
+
+
+def test_informal_ty_question_covered_while_unsupported_still_needs_call(tmp_path: Path) -> None:
+    app = create_app(make_test_settings(tmp_path, llm_api_key=""))
+    client = TestClient(app)
+
+    res_ty = client.post(
+        "/api/inspect/custom",
+        json={"question": "Расскажи подробнее, какой у тебя опыт с Python и Docker?"},
+    )
+    assert res_ty.status_code == 200
+    data_ty = res_ty.json()
+    assert data_ty["status"] == "cleared"
+    assert data_ty["confidence"] >= 0.95
+
+    res_salary = client.post(
+        "/api/inspect/custom",
+        json={"question": "Какую зарплату ты хочешь за работу на Python и Docker?"},
+    )
+    assert res_salary.status_code == 200
+    assert res_salary.json()["status"] == "needs_call"

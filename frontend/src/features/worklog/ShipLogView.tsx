@@ -19,7 +19,7 @@ export function ShipLogView() {
         <div className="mono-label">СВОДКА ПРОЦЕССА · СРЕДЫ, ТОКЕНЫ И СЛЕДУЮЩИЙ ШАГ</div>
         <div style={{ fontSize: '13.5px' }}>
           <div>
-            <strong>Итого времени (Этапы 0–4):</strong> {WORKFLOW_META.totalTime}
+            <strong>Итого времени (Этапы 0–5):</strong> {WORKFLOW_META.totalTime}
           </div>
           <div style={{ marginTop: 4 }}>
             <strong>Фактические инструменты и модели:</strong> {WORKFLOW_META.toolsUsed}

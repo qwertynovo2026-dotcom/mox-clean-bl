@@ -127,7 +127,9 @@ export function Clause2BriefSim({
       {allAnswered && (
         <div className="callout callout--ok">
           <div>
-            <strong>Итоговая смета после брифа (риск переделок: {riskLevel}):</strong>
+            <strong>
+              Как я обычно раскладываю такой бриф (по вашим ответам риск переделок: {riskLevel}):
+            </strong>
           </div>
           <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: '13.5px' }}>
             <li>

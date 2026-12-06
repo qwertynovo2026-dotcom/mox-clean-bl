@@ -264,6 +264,10 @@ class Storage:
         try:
             conn.execute("BEGIN IMMEDIATE;")
             if ip_hash:
+                conn.execute(
+                    "DELETE FROM telemetry_rate_limits WHERE created_at < ?",
+                    (one_hour_ago,),
+                )
                 cnt_row = conn.execute(
                     """
                     SELECT COUNT(*) AS cnt
