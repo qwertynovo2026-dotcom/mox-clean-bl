@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BillHeader, GuillocheBar } from './components/BillHeader';
+import { IntroCurtain } from './components/IntroCurtain';
 import { TerminalHeader } from './components/TerminalHeader';
 import { CLAUSE_TITLES } from './data/billOfLading';
 import { DEFECT_ROUNDS } from './data/defects';
@@ -37,6 +38,16 @@ const INITIAL_STATUSES: Record<ClauseId, ClauseStatus> = {
   'clause-4': 'pending',
   'clause-5': 'pending',
 };
+
+const INTRO_SEEN_KEY = 'mox_clean_bl_intro_seen_v1';
+
+function loadIntroOpen(): boolean {
+  try {
+    return sessionStorage.getItem(INTRO_SEEN_KEY) !== '1';
+  } catch {
+    return true;
+  }
+}
 
 function snapshotStorageKey(sessionId: string): string {
   return `mox_clean_bl_issued_${sessionId}`;
@@ -99,6 +110,16 @@ export function App() {
   const [issuedSnapshot, setIssuedSnapshot] = useState<IssuedActSnapshot | null>(() =>
     loadIssuedSnapshot(sessionId),
   );
+  const [introOpen, setIntroOpen] = useState<boolean>(() => loadIntroOpen());
+
+  const handleDismissIntro = useCallback(() => {
+    setIntroOpen(false);
+    try {
+      sessionStorage.setItem(INTRO_SEEN_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const loadBudget = useCallback(async () => {
     try {
@@ -381,6 +402,8 @@ export function App() {
 
   return (
     <>
+      <IntroCurtain open={introOpen} onDismiss={handleDismissIntro} />
+
       <TerminalHeader
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -388,6 +411,7 @@ export function App() {
         needsCallCount={needsCallCount}
         budget={budget}
         budgetError={budgetError}
+        onOpenIntro={() => setIntroOpen(true)}
       />
 
       <main className="page-shell">

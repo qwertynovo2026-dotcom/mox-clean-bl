@@ -1,5 +1,8 @@
 # «Чистый коносамент» — тестовое задание AI-first Developer для MOX
 
+- **Живой стенд (HTTPS):** https://clean-bl.64-188-93-7.sslip.io/
+- **Журнал разработки:** [`AI_WORKLOG.md`](AI_WORKLOG.md)
+
 Интерактивное веб-приложение в метафоре портового документа **«Чистый коносамент»** (Clean Bill of Lading).  
 Вместо шаблонного резюме инспектор (рекрутер или тимлид) проверяет **5 реальных оговорок** к профилю кандидата — от архитектуры продакшена и разбора клиентского брифа до поиска багов AI-кода (кликом по строке кода) и проверки свободного возражения через серверный AI с `Budget Guard` и порогом уверенности 95%.
 
@@ -33,7 +36,7 @@ cd backend
 python -m venv .venv
 # Windows: .venv\Scripts\python.exe -m pip install -r requirements.txt
 # Linux/macOS: .venv/bin/pip install -r requirements.txt
-.venv/Scripts/python.exe -m pytest
+.venv/Scripts/python.exe -m pytest -v
 .venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 

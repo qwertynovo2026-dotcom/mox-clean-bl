@@ -1,4 +1,4 @@
-import { Anchor, BookOpen, FileCheck2, PackageCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Anchor, BookOpen, FileCheck2, HelpCircle, PackageCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { ActiveTab, BudgetSnapshot } from '../types/inspection';
 
 interface TerminalHeaderProps {
@@ -8,6 +8,7 @@ interface TerminalHeaderProps {
   needsCallCount: number;
   budget: BudgetSnapshot | null;
   budgetError: string | null;
+  onOpenIntro: () => void;
 }
 
 export function TerminalHeader({
@@ -17,6 +18,7 @@ export function TerminalHeader({
   needsCallCount,
   budget,
   budgetError,
+  onOpenIntro,
 }: TerminalHeaderProps) {
   const blStatusText =
     clearedCount === 5 && needsCallCount === 0
@@ -45,6 +47,15 @@ export function TerminalHeader({
             </span>
             <span className="pill">Оговорок снято: {clearedCount} / 5</span>
             <span className={statusPillClass}>{blStatusText}</span>
+            <button
+              type="button"
+              className="pill pill--action"
+              onClick={onOpenIntro}
+              title="Показать стартовую памятку инспектора"
+            >
+              <HelpCircle size={13} aria-hidden="true" />
+              <span>Памятка</span>
+            </button>
           </div>
 
           <div className="budget-strip" aria-label="Статус Budget Guard">

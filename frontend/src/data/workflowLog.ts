@@ -23,12 +23,12 @@ export const AI_FEATURED_EPISODE = {
 };
 
 export const WORKFLOW_META = {
-  totalTime: '~6 часов за 2 дня (04–05.12.2026)',
-  toolsUsed: 'Antigravity, Gemini, Claude Opus (концепция), ChatGPT и Codex (3 раунда аудита), встроенный браузерный QA-агент (без внешних MCP)',
+  totalTime: '~8 часов за 3 дня (04–06.12.2026)',
+  toolsUsed: 'Antigravity, Gemini, Claude Opus (концепция), ChatGPT и Codex (3 раунда аудита), ds/deepseek-v4.1-flash (прод), встроенный браузерный QA-агент (без внешних MCP)',
   tokensNote:
     'Единый счётчик токенов IDE/чатов на этапе разработки не вёлся; токены и стоимость самого приложения учитываются в SQLite-журнале Budget Guard.',
   nextImprovement:
-    'Деплой на поддомен VPS с HTTPS (Let’s Encrypt), прогон с двумя независимыми сетями и 2-минутный тест на телефоне в Telegram.',
+    'Короткая память диалога на 2–3 реплики в Оговорке №5, вынос фактов/тарифов во внешний JSON/YAML-конфиг и Telegram-уведомление при выпуске коносамента.',
 };
 
 export const WORKLOG_STAGES: WorklogStage[] = [
@@ -111,5 +111,22 @@ export const WORKLOG_STAGES: WorklogStage[] = [
       'Добавлены дедупликация legacy bl_issued до создания UNIQUE INDEX, сохранение полного снимка акта в sessionStorage между перезагрузками, доверие X-Real-IP за прокси и правка каскада CSS на 375px.',
     ],
     verification: 'Полный прогон pytest (16 тестов с MockTransport, миграцией и конкурентностью), npm run build, docker compose up -d --build и проверка перезагрузки в браузере.',
+  },
+  {
+    stage: 'Этап 5 · Продакшн-деплой на VPS, живой LLM и мобильный UX',
+    date: '06.12.2026',
+    duration: '~2 ч',
+    tools: 'VPS Nginx + Let’s Encrypt (sslip.io), anymodel.org (ds/deepseek-v4.1-flash), pytest, ручной прогон с телефона',
+    status: 'done',
+    summary:
+      'Публикация на https://clean-bl.64-188-93-7.sslip.io/, подключение реального LLM, перевод Оговорки №5 на живые ответы модели с пост-валидатором и доводка мобильного UX после осмотра с телефона.',
+    humanVsAi:
+      'Автор поймал шаблонные ответы LLM, 403-ошибку первого провайдера, мелкий мобильный шрифт, потерю номеров №1/№4 в быстрых кнопках и предложил стартовую памятку; агент реализовал валидатор, фиксы кэша/URL и мобильные правки.',
+    realFixes: [
+      'Отладили подключение живого ключа: пересоздание контейнера, переход с CCode (403 plan_required) на anymodel.org, нормализация /chat/completions и добавление ds/deepseek-v4.1-flash в Budget Guard.',
+      'Внедрён пост-валидатор is_grounded_llm_answer в facts_kb.py (блокирует выдуманные числа/бренды) и добавлен предлог «про» в STOPWORDS; на index.html выставлен Cache-Control: no-store.',
+      'Добавлена полупрозрачная стартовая памятка IntroCurtain (закрывается в 1 тап), все 5 быстрых кнопок №1–№5 под пломбой, увеличены мобильные шрифты и возвращена 2-колоночная таблица бланка.',
+    ],
+    verification: '19/19 pytest, npm run build, живые HTTPS-ответы ds/deepseek-v4.1-flash (Q1 стек cleared + Q3 RPS needs_call), ручная проверка ПК/телефон и браузерный QA.',
   },
 ];

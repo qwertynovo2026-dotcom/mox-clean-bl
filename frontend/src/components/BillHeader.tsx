@@ -170,12 +170,12 @@ export function BillHeader({
       </div>
 
       <div className="bl-grid">
-        <div className="bl-cell">
+        <div className="bl-cell bl-cell--wide">
           <div className="bl-cell-label">{BL_REQUISITES.shipperEn}</div>
           <div className="bl-cell-value">{BL_REQUISITES.shipperValue}</div>
         </div>
 
-        <div className="bl-cell">
+        <div className="bl-cell bl-cell--wide">
           <div className="bl-cell-label">{BL_REQUISITES.consigneeEn}</div>
           <div className="bl-cell-value">{BL_REQUISITES.consigneeValue}</div>
         </div>
@@ -210,12 +210,12 @@ export function BillHeader({
           <div className="bl-cell-value">{BL_REQUISITES.freightPayableValue}</div>
         </div>
 
-        <div className="bl-cell">
+        <div className="bl-cell bl-cell--wide">
           <div className="bl-cell-label">{BL_REQUISITES.descriptionEn}</div>
           <div className="bl-cell-value">{BL_REQUISITES.descriptionValue}</div>
         </div>
 
-        <div className="bl-cell">
+        <div className="bl-cell bl-cell--wide">
           <div className="bl-cell-label">{BL_REQUISITES.originalsEn}</div>
           <div className="bl-cell-value">{BL_REQUISITES.originalsValue}</div>
         </div>
@@ -246,29 +246,43 @@ export function BillHeader({
               </button>
             </div>
             {sealBroken && (
-              <div className="quick-actions-bar" role="group" aria-label="Быстрый выбор проверки">
-                <span className="mono-label">Выберите, что проверить первым:</span>
-                <div className="btn-row">
+              <div className="quick-actions-bar" role="group" aria-label="Быстрый переход к оговоркам 1–5">
+                <span className="mono-label">Выберите, что проверить первым (все 5 оговорок №1–№5):</span>
+                <div className="quick-actions-grid">
                   <button
                     type="button"
-                    className="btn btn--secondary"
+                    className="btn btn--secondary quick-action-btn"
+                    onClick={() => onQuickJumpToClause('clause-1')}
+                  >
+                    №1 · Архитектура прода
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary quick-action-btn"
                     onClick={() => onQuickJumpToClause('clause-2')}
                   >
-                    Разобрать бриф (№2)
+                    №2 · Разбор брифа
                   </button>
                   <button
                     type="button"
-                    className="btn btn--secondary"
+                    className="btn btn--secondary quick-action-btn"
                     onClick={() => onQuickJumpToClause('clause-3')}
                   >
-                    Найти дефект (№3)
+                    №3 · Найти дефект (ядро)
                   </button>
                   <button
                     type="button"
-                    className="btn btn--secondary"
+                    className="btn btn--secondary quick-action-btn"
+                    onClick={() => onQuickJumpToClause('clause-4')}
+                  >
+                    №4 · Стек и CMS
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary quick-action-btn"
                     onClick={() => onQuickJumpToClause('clause-5')}
                   >
-                    Задать свой вопрос (№5)
+                    №5 · Спрос AI (Live)
                   </button>
                 </div>
               </div>
