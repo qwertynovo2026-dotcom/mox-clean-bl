@@ -121,6 +121,7 @@ export function CertificateView({
   const activeCustomAnswer = issuedSnapshot ? issuedSnapshot.customAnswer : customAnswer;
 
   const pendingOrCallClauses = CLAUSE_IDS.filter((id) => activeStatuses[id] !== 'cleared');
+  const allPending = CLAUSE_IDS.every((id) => activeStatuses[id] === 'pending');
   const liveVerdict: 'clean' | 'with_reservations' =
     pendingOrCallClauses.length === 0 ? 'clean' : 'with_reservations';
   const displayVerdict = issuedSnapshot?.verdict ?? liveVerdict;
@@ -314,7 +315,7 @@ export function CertificateView({
           </div>
         )}
 
-        {!issuedSnapshot && pendingOrCallClauses.length === 5 && (
+        {!issuedSnapshot && allPending && (
           <div className="callout callout--warn">
             Пока отмечено <strong>0 из 5</strong> оговорок — если выпустить коносамент сейчас, все 5
             пунктов зафиксируются в этой сессии как требующие проверки на созвоне.

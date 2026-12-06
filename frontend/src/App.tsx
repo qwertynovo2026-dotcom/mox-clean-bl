@@ -489,7 +489,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn--secondary"
-                  onClick={() => setActiveTab('certificate')}
+                  onClick={() => handleSelectTab('certificate')}
                 >
                   Перейти к финальному коносаменту ({clearedCount}/5)
                 </button>
