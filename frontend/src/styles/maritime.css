@@ -1261,18 +1261,20 @@ a {
   background: rgba(16, 42, 67, 0.42);
   backdrop-filter: blur(8px);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
+  padding: clamp(12px, 3vh, 24px) 16px;
   overflow-y: auto;
+  scrollbar-width: none;
   cursor: pointer;
 }
 
+.intro-curtain::-webkit-scrollbar {
+  display: none;
+}
+
 .intro-card {
+  margin: auto;
   width: 100%;
-  max-width: 620px;
-  max-height: calc(100vh - 40px);
-  overflow-y: auto;
+  max-width: 600px;
   background: rgba(250, 246, 236, 0.96);
   color: var(--ink-strong);
   border: 1px solid rgba(184, 170, 146, 0.55);
@@ -1280,10 +1282,10 @@ a {
   box-shadow:
     0 24px 64px rgba(11, 25, 44, 0.24),
     0 6px 18px rgba(11, 25, 44, 0.08);
-  padding: 26px 26px;
+  padding: clamp(18px, 2.8vh, 24px) clamp(16px, 3vw, 26px);
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: clamp(10px, 1.8vh, 14px);
   animation: introFloatIn 0.24s ease-out both;
 }
 
@@ -1301,29 +1303,29 @@ a {
 .intro-title {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: clamp(21px, 4.4vw, 27px);
-  line-height: 1.2;
+  font-size: clamp(20px, 4vw, 26px);
+  line-height: 1.18;
   color: var(--ink-strong);
 }
 
 .intro-lead {
   margin: 0;
-  font-size: 15.5px;
-  line-height: 1.55;
+  font-size: clamp(14px, 2vw, 15.5px);
+  line-height: 1.48;
   color: var(--ink-primary);
 }
 
 .intro-steps {
   margin: 0;
-  padding: 14px 16px 14px 32px;
+  padding: clamp(10px, 1.8vh, 14px) 16px clamp(10px, 1.8vh, 14px) 30px;
   background: rgba(242, 235, 221, 0.68);
   border: 1px solid rgba(184, 170, 146, 0.45);
   border-radius: 10px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  font-size: 14.5px;
-  line-height: 1.52;
+  gap: clamp(7px, 1.2vh, 10px);
+  font-size: clamp(13.5px, 1.85vw, 14.5px);
+  line-height: 1.45;
 }
 
 .intro-footer {
