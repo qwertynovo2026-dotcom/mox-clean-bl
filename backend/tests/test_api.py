@@ -608,3 +608,45 @@ def test_config_strict_validation() -> None:
         parse_confidence_threshold("0.50")
     assert parse_strict_bool("true", name="KILL_SWITCH") is True
     assert parse_confidence_threshold("0.95") == 0.95
+
+
+def test_base_url_with_full_chat_completions_path_and_ds_model(tmp_path: Path) -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "answer": "Verified facts.",
+                                    "confidence": 0.96,
+                                    "matched_facts": ["F5_STACK_AND_FORMAT"],
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 30},
+            },
+        )
+
+    app = create_app(
+        make_test_settings(
+            tmp_path,
+            llm_base_url="https://provider.example/v1/chat/completions/",
+            llm_model="ds/deepseek-v4.1-flash",
+        ),
+        http_transport=httpx.MockTransport(handler),
+    )
+    client = TestClient(app)
+    res = client.post("/api/inspect/custom", json={"question": "Какой реальный стек и формат работы?"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["mode"] == "llm"
+    assert data["status"] == "cleared"
+    assert seen_urls == ["https://provider.example/v1/chat/completions"]

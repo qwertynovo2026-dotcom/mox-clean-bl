@@ -109,7 +109,8 @@ async def _call_llm_api(
         ],
     }
 
-    url = f"{settings.llm_base_url}/chat/completions"
+    base_url = settings.llm_base_url.rstrip("/")
+    url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
     client_kwargs: dict[str, Any] = {"timeout": 15.0}
     if http_transport is not None:
         client_kwargs["transport"] = http_transport

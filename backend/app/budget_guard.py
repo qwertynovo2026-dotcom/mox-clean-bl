@@ -16,6 +16,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
     "deepseek-chat": (0.14, 0.28),
     "deepseek-v4.1-flash": (0.30, 1.20),
+    "ds/deepseek-v4.1-flash": (0.30, 1.20),
     "claude-3-5-haiku": (0.80, 4.00),
     "local-facts-guard": (0.0, 0.0),
 }
