@@ -54,7 +54,7 @@ export function TerminalHeader({
               title="Показать стартовую памятку инспектора"
             >
               <HelpCircle size={13} aria-hidden="true" />
-              <span>Памятка</span>
+              <span>Куда я попал?</span>
             </button>
           </div>
 
