@@ -25,6 +25,7 @@ from app.facts_kb import (
     VALID_FACT_IDS,
     build_facts_prompt_block,
     compose_verified_answer,
+    is_grounded_llm_answer,
     is_question_covered_by_facts,
     match_facts_deterministically,
 )
@@ -34,10 +35,10 @@ SYSTEM_PROMPT_TEMPLATE = """Ты — проверяющий инспекторс
 Отвечай на возражение или вопрос рекрутера ТОЛЬКО на основе приведённых ниже проверенных фактов.
 
 Жёсткие правила:
-1. Ничего не выдумывай, не приукрашивай и не приписывай опыт, которого нет в фактах.
-2. Отвечай кратко, по-деловому на русском языке (2-4 предложения).
-3. Оцени свою уверенность (confidence от 0.0 до 1.0), что ответ полностью опирается на факты ниже.
-   Если вопрос требует данных, которых нет в фактах (например: знание редкого фреймворка, личные предпочтения, зарплата, тестовые сроки, детали, которых нет в базе), ставь confidence ниже 0.90.
+1. Ничего не выдумывай, не добавляй чужих брендов, технологий, возрастов, сумм, сроков и новых чисел, которых нет в фактах ниже.
+2. Если вопрос покрывается фактами, ответь кратко и по-деловому на русском языке (2-4 предложения) ровно по сути заданного вопроса — без копирования лишних абзацев.
+3. Оцени уверенность (confidence от 0.0 до 1.0), что ответ полностью опирается на факты ниже.
+   Если в фактах нет запрошенных данных (например: редкий фреймворк, пиковый RPS/нагрузочные замеры, зарплата, сроки, детали вне базы), ставь confidence ниже 0.90 и в поле answer кратко назови, каких именно сведений нет в базе фактов и что этот пункт выносится на созвон.
 4. Верни СТРОГО валидный JSON без markdown-обёрток вида:
    {"answer": "...", "confidence": 0.96, "matched_facts": ["F1_EXPERIENCE_HONESTY"]}
 
@@ -264,7 +265,7 @@ async def inspect_custom_objection(
 
     if has_real_key:
         try:
-            _raw_answer, raw_confidence, raw_matched, in_tok, out_tok = await _call_llm_api(
+            raw_answer, raw_confidence, raw_matched, in_tok, out_tok = await _call_llm_api(
                 settings,
                 question,
                 system_prompt,
@@ -284,15 +285,21 @@ async def inspect_custom_objection(
             ):
                 confidence = raw_confidence
                 matched_facts = valid_matched
-                # Always ground cleared answers in verified CANDIDATE_FACTS entries (prevents prompt injection/hallucination).
-                answer = compose_verified_answer(valid_matched)
+                if is_grounded_llm_answer(raw_answer, valid_matched, question, is_cleared=True):
+                    answer = raw_answer.strip()
+                else:
+                    # Guard against ungrounded numbers/brands or prompt injection in LLM output.
+                    answer = compose_verified_answer(valid_matched)
             else:
                 confidence = min(raw_confidence, 0.85)
                 matched_facts = valid_matched
-                answer = (
-                    "Уверенность ответа по зафиксированной базе фактов ниже порога 95% или вопрос "
-                    "требует уточнений за рамками коносамента. Чтобы не выдумывать, выношу этот пункт на созвон."
-                )
+                if is_grounded_llm_answer(raw_answer, valid_matched, question, is_cleared=False):
+                    answer = raw_answer.strip()
+                else:
+                    answer = (
+                        "Уверенность ответа по зафиксированной базе фактов ниже порога 95% или вопрос "
+                        "требует уточнений за рамками коносамента. Чтобы не выдумывать, выношу этот пункт на созвон."
+                    )
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, TypeError, AttributeError):
             in_tok = reserve_in_tokens
             out_tok = reserve_out_tokens
@@ -347,5 +354,6 @@ async def inspect_custom_objection(
         "tokens_used": total_tokens,
         "cost_usd": cost_usd,
         "mode": mode,
+        "model": model_used,
         "budget": budget_after.to_dict(),
     }

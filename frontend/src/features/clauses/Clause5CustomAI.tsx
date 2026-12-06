@@ -18,7 +18,7 @@ const PRESET_QUESTIONS = [
 ];
 
 const MODE_LABELS: Record<string, string> = {
-  llm: 'Серверный LLM API (ответ собран из подтверждённых фактов)',
+  llm: 'Внешний LLM API (живой ответ проверен по базе фактов)',
   facts_guard_fallback: 'Локальная база фактов (без внешнего LLM, расход $0)',
   llm_error_fallback: 'Резервный режим при сбое внешнего API (без домыслов)',
   budget_guard: 'Предохранитель Budget Guard',
@@ -133,7 +133,10 @@ export function Clause5CustomAI({
 
           <div className="callout" style={{ fontSize: '12.5px' }}>
             <div>
-              <strong>Режим:</strong> {MODE_LABELS[lastResult.mode] ?? lastResult.mode}
+              <strong>Режим:</strong>{' '}
+              {lastResult.mode === 'llm' && lastResult.model
+                ? `Внешний LLM (${lastResult.model}) — живой ответ проверен по базе фактов`
+                : MODE_LABELS[lastResult.mode] ?? lastResult.mode}
             </div>
             <div style={{ marginTop: 4 }}>
               <strong>Подтверждающий источник (facts_kb.py):</strong>{' '}

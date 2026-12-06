@@ -36,6 +36,7 @@ export interface CustomInspectResponse {
   tokens_used: number;
   cost_usd: number;
   mode: string;
+  model?: string;
   budget: BudgetSnapshot;
 }
 

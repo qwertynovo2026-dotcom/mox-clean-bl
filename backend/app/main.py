@@ -75,6 +75,7 @@ class CustomInspectResponse(BaseModel):
     tokens_used: int
     cost_usd: float
     mode: str
+    model: str | None = None
     budget: BudgetResponse
 
 

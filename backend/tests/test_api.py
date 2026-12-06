@@ -650,3 +650,85 @@ def test_base_url_with_full_chat_completions_path_and_ds_model(tmp_path: Path) -
     assert data["mode"] == "llm"
     assert data["status"] == "cleared"
     assert seen_urls == ["https://provider.example/v1/chat/completions"]
+
+
+def test_live_llm_preserves_grounded_tailored_answers_and_model_field(tmp_path: Path) -> None:
+    tailored_cleared = "Основной стек включает Python (FastAPI, pytest), TypeScript/React 19, Docker Compose и PostgreSQL на VPS."
+    tailored_needs_call = (
+        "В подтверждённых фактах указаны FastAPI и Docker Compose на VPS, но отсутствуют замеры пикового RPS — "
+        "этот пункт выносится на созвон."
+    )
+    replies = [
+        {
+            "answer": tailored_cleared,
+            "confidence": 0.97,
+            "matched_facts": ["F2_PROD_ARCHITECTURE", "F5_STACK_AND_FORMAT"],
+        },
+        {
+            "answer": tailored_needs_call,
+            "confidence": 0.65,
+            "matched_facts": ["F2_PROD_ARCHITECTURE", "F5_STACK_AND_FORMAT"],
+        },
+    ]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(replies.pop(0))}}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 45},
+            },
+        )
+
+    app = create_app(
+        make_test_settings(tmp_path, llm_model="ds/deepseek-v4.1-flash"),
+        http_transport=httpx.MockTransport(handler),
+    )
+    client = TestClient(app)
+
+    r1 = client.post("/api/inspect/custom", json={"question": "Какой реальный стек и опыт с FastAPI и Docker?"}).json()
+    assert r1["status"] == "cleared"
+    assert r1["model"] == "ds/deepseek-v4.1-flash"
+    assert r1["answer"] == tailored_cleared
+
+    r2 = client.post("/api/inspect/custom", json={"question": "Какой пиковый RPS выдерживает ваш проект на FastAPI и Docker?"}).json()
+    assert r2["status"] == "needs_call"
+    assert r2["model"] == "ds/deepseek-v4.1-flash"
+    assert r2["answer"] == tailored_needs_call
+
+
+def test_live_llm_sanitizer_blocks_hallucinated_numbers_and_speculation(tmp_path: Path) -> None:
+    replies = [
+        {
+            "answer": "В системе работают 99 сервисов на Kubernetes и Docker.",
+            "confidence": 0.98,
+            "matched_facts": ["F2_PROD_ARCHITECTURE"],
+        },
+        {
+            "answer": "Вероятно выдерживает около 1200 RPS в продакшне.",
+            "confidence": 0.70,
+            "matched_facts": ["F2_PROD_ARCHITECTURE"],
+        },
+    ]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(replies.pop(0))}}],
+                "usage": {"prompt_tokens": 180, "completion_tokens": 35},
+            },
+        )
+
+    app = create_app(make_test_settings(tmp_path), http_transport=httpx.MockTransport(handler))
+    client = TestClient(app)
+
+    r1 = client.post("/api/inspect/custom", json={"question": "Расскажите про прод и Docker на VPS"}).json()
+    assert r1["status"] == "cleared"
+    assert "99" not in r1["answer"]
+    assert "Kubernetes" not in r1["answer"]
+    assert "Ubuntu 24.04" in r1["answer"]
+
+    r2 = client.post("/api/inspect/custom", json={"question": "Какой пиковый RPS выдерживает система?"}).json()
+    assert r2["status"] == "needs_call"
+    assert "1200" not in r2["answer"]

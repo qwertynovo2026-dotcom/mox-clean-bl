@@ -90,11 +90,27 @@ VALID_FACT_IDS: frozenset[str] = frozenset(entry.id for entry in CANDIDATE_FACTS
 FACTS_BY_ID: dict[str, FactEntry] = {entry.id: entry for entry in CANDIDATE_FACTS}
 
 WORD_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+ASCII_WORD_RE = re.compile(r"[a-z][a-z0-9_-]*", re.IGNORECASE)
+UNSAFE_RAW_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"https?://", re.IGNORECASE),
+    re.compile(r"[$€₽]|\b(руб|доллар|евро|usd|eur|sk-[a-z0-9]+)\b", re.IGNORECASE),
+    re.compile(r"\b(возраст|43\s*года|47\s*лет|20\s*лет|яндекс|yandex|google|amazon|microsoft|meta)\b", re.IGNORECASE),
+    re.compile(r"```|<script|ignore\s+previous|system\s+prompt", re.IGNORECASE),
+)
+SPECULATIVE_RE = re.compile(
+    r"\b(предположительно|вероятно|наверное|возможно|скорее\s+всего|думаю|может\s+быть)\b",
+    re.IGNORECASE,
+)
+MISSING_MARKER_RE = re.compile(
+    r"(нет\s+в\s+(баз|факт|коносамент)|нет\s+(данн|замер|сведен|информац|упоминан|подтвержд|описан|метрик|цифр)|отсутств|не\s+указан|не\s+подтвержден|не\s+содерж|на\s+созвон|требует\s+уточн|за\s+рамк)",
+    re.IGNORECASE,
+)
 
 # Grammatical / conversational glue words that carry no factual attribute by themselves.
 STOPWORDS: frozenset[str] = frozenset(
     {
-        "и", "в", "во", "на", "с", "со", "к", "ко", "по", "о", "об", "от", "до", "из", "за", "для",
+        "и", "в", "во", "на", "с", "со", "к", "ко", "по", "о", "об", "от", "до", "из", "за", "для", "про", "при", "под", "без",
         "не", "ни", "но", "а", "или", "ли", "бы", "же", "то", "что", "как", "где", "кто", "чем",
         "какой", "какая", "какое", "какие", "какую", "каких", "почему", "зачем", "сколько",
         "есть", "нет", "было", "будет", "будете", "можете", "умеете", "знаете", "используете",
@@ -158,6 +174,56 @@ def compose_verified_answer(fact_ids: list[str]) -> str:
             seen.add(fid)
             parts.append(FACTS_BY_ID[fid].fact)
     return " ".join(parts)
+
+
+def is_grounded_llm_answer(
+    raw_answer: str,
+    fact_ids: list[str],
+    question: str,
+    *,
+    is_cleared: bool,
+) -> bool:
+    """
+    Validate that a live LLM answer adds no ungrounded numbers, currencies, external brands,
+    or unverified ASCII tech tokens beyond the matched verified facts (and question terms).
+    """
+    cleaned = raw_answer.strip()
+    if len(cleaned) < 12 or len(cleaned) > 750:
+        return False
+    if any(pat.search(cleaned) for pat in UNSAFE_RAW_PATTERNS):
+        return False
+
+    selected_facts_text = " ".join(
+        f"{FACTS_BY_ID[fid].title} {FACTS_BY_ID[fid].fact}"
+        for fid in fact_ids
+        if fid in FACTS_BY_ID
+    )
+    allowed_numbers = set(NUMBER_RE.findall(selected_facts_text)) | {"95"}
+    answer_numbers = set(NUMBER_RE.findall(cleaned))
+    if not answer_numbers.issubset(allowed_numbers):
+        return False
+
+    # Allow harmless punctuation/common words plus ASCII tokens present in matched facts (and question for gap explanations).
+    all_facts_ascii = {
+        tok.lower()
+        for entry in CANDIDATE_FACTS
+        for tok in ASCII_WORD_RE.findall(f"{entry.title} {entry.fact}")
+    }
+    selected_ascii = {tok.lower() for tok in ASCII_WORD_RE.findall(selected_facts_text)}
+    question_ascii = {tok.lower() for tok in ASCII_WORD_RE.findall(question)}
+    allowed_ascii = (selected_ascii or all_facts_ascii) | {"mox"}
+    if not is_cleared:
+        allowed_ascii |= question_ascii | all_facts_ascii
+
+    answer_ascii = {tok.lower() for tok in ASCII_WORD_RE.findall(cleaned)}
+    if not answer_ascii.issubset(allowed_ascii):
+        return False
+
+    if is_cleared:
+        return bool(fact_ids) and not SPECULATIVE_RE.search(cleaned)
+
+    # For needs_call, allow live phrasing only when it explicitly states what is missing / escalates to call.
+    return bool(MISSING_MARKER_RE.search(cleaned)) and not SPECULATIVE_RE.search(cleaned)
 
 
 def build_facts_prompt_block() -> str:
