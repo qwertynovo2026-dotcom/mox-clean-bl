@@ -1,4 +1,4 @@
-import { Check, Copy, Download, RefreshCw, Scissors } from 'lucide-react';
+import { Check, Copy, Download, Printer, RefreshCw, Scissors } from 'lucide-react';
 import { useState } from 'react';
 import { StampBadge } from '../../components/StampBadge';
 import { BL_REQUISITES, CLAUSE_TITLES, ORIGINAL_SHEETS } from '../../data/billOfLading';
@@ -18,6 +18,7 @@ export interface IssuedActSnapshot {
 }
 
 interface CertificateViewProps {
+  companyName: string;
   clauseStatuses: Record<ClauseId, ClauseStatus>;
   defectScore: number | null;
   defectMaxScore: number;
@@ -39,6 +40,7 @@ interface CertificateViewProps {
 const CLAUSE_IDS = Object.keys(CLAUSE_TITLES) as ClauseId[];
 
 export function formatActPlainText(params: {
+  companyName: string;
   timestamp: string;
   verdict: 'clean' | 'with_reservations';
   clauseStatuses: Record<ClauseId, ClauseStatus>;
@@ -48,6 +50,7 @@ export function formatActPlainText(params: {
   customAnswer: string | null;
 }): string {
   const {
+    companyName,
     timestamp,
     verdict,
     clauseStatuses,
@@ -58,23 +61,24 @@ export function formatActPlainText(params: {
   } = params;
   const openClauses = CLAUSE_IDS.filter((id) => clauseStatuses[id] !== 'cleared');
   const isClean = verdict === 'clean';
+  const consignee = companyName.trim() || BL_REQUISITES.consigneeDefault;
   const statusText = (status: ClauseStatus) => {
-    if (status === 'cleared') return 'Снята';
+    if (status === 'cleared') return 'Соответствует';
     if (status === 'needs_call') return 'На созвон';
     return 'Ожидает досмотра';
   };
 
   const lines = [
-    `АКТ ДОСМОТРА · КОНОСАМЕНТ № ${BL_REQUISITES.blNumber}`,
+    `АКТ ИДК-ДОСМОТРА · ЧИСТЫЙ КОНОСАМЕНТ № ${BL_REQUISITES.blNumber}`,
     `Контейнер (ISO 6346): ${BL_REQUISITES.containerNo}`,
     `Отправитель: ${BL_REQUISITES.shipperValue}`,
-    `Получатель: ${BL_REQUISITES.consigneeValue}`,
+    `Получатель: ${consignee}`,
     `Время отметки: ${timestamp}`,
     '',
     `Итоговый статус: ${isClean ? 'CLEAN ON BOARD · ЧИСТЫЙ' : `ПРИНЯТ С ОГОВОРКАМИ (${openClauses.length || 'по факту выпуска'})`}`,
-    `Игра «Найди дефект груза»: ${defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'не пройдена'}`,
+    `Аудит AI-кода («Найди дефект»): ${defectScore !== null ? `${defectScore} из ${defectMaxScore}` : 'не пройден'}`,
     '',
-    'Статус по оговоркам:',
+    'Статус по отсекам (BAY 01–05):',
     ...CLAUSE_IDS.map((id) => `- ${CLAUSE_TITLES[id].full}: [${statusText(clauseStatuses[id])}]`),
   ];
 
@@ -97,6 +101,7 @@ export function formatActPlainText(params: {
 }
 
 export function CertificateView({
+  companyName,
   clauseStatuses,
   defectScore,
   defectMaxScore,
@@ -136,6 +141,7 @@ export function CertificateView({
 
   const buildActForIssue = (issuedAt: string, canonicalVerdict: 'clean' | 'with_reservations') =>
     formatActPlainText({
+      companyName,
       timestamp: issuedAt,
       verdict: canonicalVerdict,
       clauseStatuses,
@@ -148,6 +154,7 @@ export function CertificateView({
   const getCurrentActText = () =>
     issuedSnapshot?.actText ??
     formatActPlainText({
+      companyName,
       timestamp: displayTime,
       verdict: displayVerdict,
       clauseStatuses: activeStatuses,
@@ -219,7 +226,8 @@ export function CertificateView({
         )}
 
         <div className="mono-label">
-          Сводка досмотра по 5 оговоркам {issuedSnapshot ? '(зафиксированный снимок акта)' : ''}
+          Сводка ИДК-досмотра по 5 отсекам {companyName ? `· Получатель: ${companyName}` : ''}{' '}
+          {issuedSnapshot ? '(зафиксированный снимок акта)' : ''}
         </div>
 
         {issuedSnapshot?.serverOnly ? (
@@ -268,7 +276,9 @@ export function CertificateView({
 
             {!isClean && pendingOrCallClauses.length > 0 && (
               <div className="callout callout--warn">
-                <strong>Готовая повестка на короткий созвон с MOX:</strong>
+                <strong>
+                  Готовая повестка на короткий созвон{companyName ? ` с ${companyName}` : ''}:
+                </strong>
                 <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
                   {pendingOrCallClauses.map((id) => (
                     <li key={id}>
@@ -342,6 +352,14 @@ export function CertificateView({
           <button type="button" className="btn btn--secondary" onClick={handleDownload}>
             <Download size={15} />
             <span>Скачать .txt</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary no-print"
+            onClick={() => window.print()}
+          >
+            <Printer size={15} />
+            <span>Печать / PDF</span>
           </button>
           {issuedSnapshot && onResetInspection && (
             <button type="button" className="btn btn--secondary" onClick={onResetInspection}>
@@ -435,26 +453,41 @@ export function CertificateView({
         </div>
 
         {stats ? (
-          <div className="stats-grid">
-            <div className="metric-box">
-              <div className="metric-label">Выпущено B/L</div>
-              <div className="metric-val">{stats.total_inspections}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-label">Игр дефектов</div>
-              <div className="metric-val">{stats.defects_games_completed}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-label">Средний счёт</div>
-              <div className="metric-val">{stats.defects_avg_score} / 6</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-label">Топ оговорка</div>
-              <div className="metric-val" style={{ fontSize: 14 }}>
-                {stats.top_clause ? CLAUSE_TITLES[stats.top_clause as ClauseId]?.short ?? stats.top_clause : '—'}
+          <>
+            <div className="stats-grid">
+              <div className="metric-box">
+                <div className="metric-label">Визитов ИДК</div>
+                <div className="metric-val">{stats.total_visits ?? stats.total_inspections}</div>
+              </div>
+              <div className="metric-box">
+                <div className="metric-label">Выпущено B/L</div>
+                <div className="metric-val">{stats.total_inspections}</div>
+              </div>
+              <div className="metric-box">
+                <div className="metric-label">Средний счёт</div>
+                <div className="metric-val">{stats.defects_avg_score} / 6</div>
+              </div>
+              <div className="metric-box">
+                <div className="metric-label">Топ отсек</div>
+                <div className="metric-val" style={{ fontSize: 14 }}>
+                  {stats.top_clause ? CLAUSE_TITLES[stats.top_clause as ClauseId]?.short ?? stats.top_clause : '—'}
+                </div>
               </div>
             </div>
-          </div>
+            {stats.recent_runs && stats.recent_runs.length > 0 && (
+              <div className="recent-runs-strip">
+                <div className="mono-label">Последние анонимные прохождения ИДК:</div>
+                <div className="recent-runs-list">
+                  {stats.recent_runs.map((run, idx) => (
+                    <span key={`${run.created_at}-${idx}`} className="recent-run-chip">
+                      {run.created_at.slice(0, 10)} · {run.bays_cleared}/5 отсеков ·{' '}
+                      <strong>{run.verdict === 'clean' ? 'CLEAN' : 'С ОГОВОРКАМИ'}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         ) : (
           <div className="detail-meta">Статистика загрузится при активном FastAPI backend.</div>
         )}

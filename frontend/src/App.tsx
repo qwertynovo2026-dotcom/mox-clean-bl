@@ -1,9 +1,7 @@
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowRight, FileCheck2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BillHeader, GuillocheBar } from './components/BillHeader';
-import { IntroCurtain } from './components/IntroCurtain';
 import { TerminalHeader } from './components/TerminalHeader';
-import { CLAUSE_TITLES } from './data/billOfLading';
+import { API_PROTOCOL_STEPS, BL_REQUISITES, BRIEF_STEPS, CLAUSE_TITLES, PROD_SYSTEM_NODES } from './data/billOfLading';
 import { DEFECT_ROUNDS } from './data/defects';
 import { CertificateView, type IssuedActSnapshot } from './features/certificate/CertificateView';
 import { Clause1Production } from './features/clauses/Clause1Production';
@@ -11,24 +9,30 @@ import { Clause2BriefSim } from './features/clauses/Clause2BriefSim';
 import { Clause3Defects, isDefectLineMatch } from './features/clauses/Clause3Defects';
 import { Clause4Protocol } from './features/clauses/Clause4Protocol';
 import { Clause5CustomAI } from './features/clauses/Clause5CustomAI';
+import { CoverScreen } from './features/cover/CoverScreen';
 import { CargoManifestView } from './features/manifest/CargoManifestView';
+import { XRayScannerMonitor } from './features/scanner/XRayScannerMonitor';
 import { ShipLogView } from './features/worklog/ShipLogView';
 import {
   fetchBudget,
   fetchStats,
+  getCompanyFromUrl,
   getOrCreateSessionId,
+  getReferrerDomain,
   inspectCustomObjection,
   postTelemetryEvent,
+  postVisit,
   resetSessionId,
 } from './lib/api';
 import { formatMaritimeUtc } from './lib/maritimeTime';
 import type {
   ActiveTab,
+  BayScanState,
   BudgetSnapshot,
   ClauseId,
   ClauseStatus,
   CustomInspectResponse,
-  StampKind,
+  ScannerMode,
   StatsResponse,
 } from './types/inspection';
 
@@ -40,18 +44,21 @@ const INITIAL_STATUSES: Record<ClauseId, ClauseStatus> = {
   'clause-5': 'pending',
 };
 
-const INTRO_SEEN_KEY = 'mox_clean_bl_intro_seen_v1';
+const CLAUSE_ORDER: ClauseId[] = ['clause-1', 'clause-2', 'clause-3', 'clause-4', 'clause-5'];
+const COMPANY_KEY = 'clean_bl_company_v2';
 
-function loadIntroOpen(): boolean {
+function loadInitialCompany(): string {
+  const fromUrl = getCompanyFromUrl();
+  if (fromUrl) return fromUrl;
   try {
-    return sessionStorage.getItem(INTRO_SEEN_KEY) !== '1';
+    return sessionStorage.getItem(COMPANY_KEY) ?? '';
   } catch {
-    return true;
+    return '';
   }
 }
 
 function snapshotStorageKey(sessionId: string): string {
-  return `mox_clean_bl_issued_${sessionId}`;
+  return `clean_bl_issued_${sessionId}`;
 }
 
 function loadIssuedSnapshot(sessionId: string): IssuedActSnapshot | null {
@@ -78,21 +85,22 @@ function saveIssuedSnapshot(sessionId: string, snapshot: IssuedActSnapshot): voi
 
 export function App() {
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
+  const [companyName, setCompanyName] = useState<string>(() => loadInitialCompany());
+  // Two-screen flow: Screen 1 = 'cover' (Bill of Lading over live monitor), Screen 2 = 'workspace' (Inside IDC monitor)
+  const [screen, setScreen] = useState<'cover' | 'workspace'>('cover');
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspect');
-  const [openClause, setOpenClause] = useState<ClauseId | null>('clause-1');
+  const [activeBay, setActiveBay] = useState<ClauseId>('clause-1');
+  const [scannerMode, setScannerMode] = useState<ScannerMode>('xray');
   const [clauseStatuses, setClauseStatuses] = useState<Record<ClauseId, ClauseStatus>>(INITIAL_STATUSES);
 
-  const [sealBroken, setSealBroken] = useState(false);
-  const [sealBrokenAt, setSealBrokenAt] = useState<string | null>(null);
-  const [stampTimes, setStampTimes] = useState<Partial<Record<StampKind, string>>>({});
-
+  const [prodVisitedNodes, setProdVisitedNodes] = useState<string[]>([PROD_SYSTEM_NODES[0].id]);
   const [briefStepIndex, setBriefStepIndex] = useState(0);
   const [briefAnswers, setBriefAnswers] = useState<Record<number, string>>({});
-
   const [defectGameStarted, setDefectGameStarted] = useState(false);
   const [defectRoundIndex, setDefectRoundIndex] = useState(0);
   const [defectAnswers, setDefectAnswers] = useState<Record<string, number>>({});
   const [defectScore, setDefectScore] = useState<number | null>(null);
+  const [protocolVisitedSteps, setProtocolVisitedSteps] = useState<number[]>([1]);
 
   const [customInput, setCustomInput] = useState<string>('');
   const [customLoading, setCustomLoading] = useState(false);
@@ -100,6 +108,8 @@ export function App() {
   const [customResult, setCustomResult] = useState<CustomInspectResponse | null>(null);
   const [customQuestion, setCustomQuestion] = useState<string>('');
   const customReqSeqRef = useRef(0);
+  const viewedBaysRef = useRef<Set<ClauseId>>(new Set());
+  const urlVisitRecordedRef = useRef(false);
 
   const [budget, setBudget] = useState<BudgetSnapshot | null>(null);
   const [budgetError, setBudgetError] = useState<string | null>(null);
@@ -111,16 +121,6 @@ export function App() {
   const [issuedSnapshot, setIssuedSnapshot] = useState<IssuedActSnapshot | null>(() =>
     loadIssuedSnapshot(sessionId),
   );
-  const [introOpen, setIntroOpen] = useState<boolean>(() => loadIntroOpen());
-
-  const handleDismissIntro = useCallback(() => {
-    setIntroOpen(false);
-    try {
-      sessionStorage.setItem(INTRO_SEEN_KEY, '1');
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
 
   const loadBudget = useCallback(async () => {
     try {
@@ -144,11 +144,6 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadBudget();
-    void loadStats();
-  }, [loadBudget, loadStats]);
-
   const sendTelemetry = useCallback(
     (payload: Parameters<typeof postTelemetryEvent>[0]) => {
       void postTelemetryEvent(payload).catch(() => {
@@ -158,42 +153,105 @@ export function App() {
     [],
   );
 
-  const handleBreakSeal = useCallback(() => {
-    setSealBroken(true);
-    setSealBrokenAt((prev) => prev ?? formatMaritimeUtc());
-    setOpenClause((prev) => prev ?? 'clause-1');
-  }, []);
+  useEffect(() => {
+    void loadBudget();
+    void loadStats();
+  }, [loadBudget, loadStats]);
+
+  useEffect(() => {
+    if (urlVisitRecordedRef.current) return;
+    const fromUrl = getCompanyFromUrl();
+    if (fromUrl) {
+      urlVisitRecordedRef.current = true;
+      try {
+        sessionStorage.setItem(COMPANY_KEY, fromUrl);
+      } catch {
+        // Ignore storage errors
+      }
+      void postVisit({
+        session_id: sessionId,
+        company_name: fromUrl,
+        source: 'url_param',
+        referrer_domain: getReferrerDomain(),
+      }).catch(() => {
+        // Non-blocking visit logging
+      });
+    }
+  }, [sessionId]);
+
+  const persistCompanyAndVisit = useCallback(
+    (enteredCompany: string, skipped: boolean) => {
+      const cleaned = enteredCompany.trim().slice(0, 80);
+      setCompanyName(cleaned);
+      try {
+        if (cleaned) {
+          sessionStorage.setItem(COMPANY_KEY, cleaned);
+        } else {
+          sessionStorage.removeItem(COMPANY_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      void postVisit({
+        session_id: sessionId,
+        company_name: cleaned || null,
+        source: skipped ? 'skipped' : 'intro_form',
+        referrer_domain: getReferrerDomain(),
+      }).catch(() => {
+        // Non-blocking visit logging
+      });
+    },
+    [sessionId],
+  );
+
+  const handleEnterScanner = useCallback(
+    (enteredCompany: string, skipped: boolean) => {
+      persistCompanyAndVisit(enteredCompany, skipped);
+      setActiveTab('inspect');
+      setScreen('workspace');
+    },
+    [persistCompanyAndVisit],
+  );
+
+  const handleJumpTabFromCover = useCallback(
+    (tab: Exclude<ActiveTab, 'inspect'>, enteredCompany: string) => {
+      persistCompanyAndVisit(enteredCompany, !enteredCompany.trim());
+      setActiveTab(tab);
+      setScreen('workspace');
+    },
+    [persistCompanyAndVisit],
+  );
 
   const handleSelectTab = useCallback((tab: ActiveTab) => {
     setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const handleQuickJumpToClause = useCallback((clauseId: ClauseId) => {
-    setActiveTab('inspect');
-    setOpenClause(clauseId);
-    setTimeout(() => {
-      document.getElementById(clauseId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 60);
-  }, []);
-
-  const stampNow = useCallback((kind: StampKind) => {
-    const ts = formatMaritimeUtc();
-    setStampTimes((prev) => ({ ...prev, [kind]: ts }));
-  }, []);
+  const handleSelectBay = useCallback(
+    (bayId: ClauseId) => {
+      setActiveBay(bayId);
+      if (!viewedBaysRef.current.has(bayId)) {
+        viewedBaysRef.current.add(bayId);
+        sendTelemetry({ session_id: sessionId, event_type: 'bay_viewed', clause_id: bayId });
+      }
+    },
+    [sendTelemetry, sessionId],
+  );
 
   const markClauseCleared = (clauseId: ClauseId) => {
-    if (!sealBroken) handleBreakSeal();
     setClauseStatuses((prev) => ({ ...prev, [clauseId]: 'cleared' }));
-    if (clauseId === 'clause-1') {
-      stampNow('opened_matches');
-    }
     sendTelemetry({ session_id: sessionId, event_type: 'clause_inspected', clause_id: clauseId });
+  };
+
+  const handleVisitProdNode = (nodeId: string) => {
+    setProdVisitedNodes((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
+  };
+
+  const handleVisitProtocolStep = (step: number) => {
+    setProtocolVisitedSteps((prev) => (prev.includes(step) ? prev : [...prev, step]));
   };
 
   const handleCompleteDefects = (score: number, maxScore: number) => {
     setDefectScore(score);
-    stampNow('human_verified');
     setClauseStatuses((prev) => ({ ...prev, 'clause-3': 'cleared' }));
     sendTelemetry({
       session_id: sessionId,
@@ -209,9 +267,7 @@ export function App() {
   };
 
   const handleStartDefectGame = () => {
-    if (!sealBroken) handleBreakSeal();
     setDefectGameStarted(true);
-    stampNow('open_on_receipt');
     setDefectRoundIndex(0);
     setDefectAnswers({});
     setDefectScore(null);
@@ -257,13 +313,10 @@ export function App() {
       setCustomQuestion(trimmed);
 
       if (res.status === 'cleared') {
-        stampNow('freight_prepaid');
         setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'cleared' }));
       } else if (res.status === 'needs_call') {
-        stampNow('subject_to_call');
         setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'needs_call' }));
       } else {
-        stampNow('demurrage');
         setClauseStatuses((prev) => ({ ...prev, 'clause-5': 'pending' }));
       }
 
@@ -274,7 +327,6 @@ export function App() {
       });
     } catch (err) {
       if (reqId !== customReqSeqRef.current) return;
-      // Preserve the previous verified result and clause status on transient network failure.
       setCustomError(err instanceof Error ? err.message : 'Ошибка запроса к /api/inspect/custom');
     } finally {
       if (reqId === customReqSeqRef.current) {
@@ -308,7 +360,7 @@ export function App() {
           nextSnapshot = stored;
         } else {
           const serverText = [
-            `АКТ ДОСМОТРА · КОНОСАМЕНТ · MOX`,
+            `АКТ ИДК-ДОСМОТРА · ЧИСТЫЙ КОНОСАМЕНТ · ${BL_REQUISITES.containerNo}`,
             `Время фиксации на сервере: ${issuedAt}`,
             `Канонический вердикт сервера: ${canonicalVerdict === 'clean' ? 'CLEAN ON BOARD · ЧИСТЫЙ' : 'ПРИНЯТ С ОГОВОРКАМИ'}`,
             'Локальный снимок сессии был очищен; отображены только данные, подтверждённые сервером.',
@@ -353,24 +405,24 @@ export function App() {
     const nextSessionId = resetSessionId();
     setSessionId(nextSessionId);
     setClauseStatuses(INITIAL_STATUSES);
-    setSealBroken(false);
-    setSealBrokenAt(null);
-    setStampTimes({});
+    setProdVisitedNodes([PROD_SYSTEM_NODES[0].id]);
     setBriefStepIndex(0);
     setBriefAnswers({});
     setDefectGameStarted(false);
     setDefectRoundIndex(0);
     setDefectAnswers({});
     setDefectScore(null);
+    setProtocolVisitedSteps([1]);
     setCustomInput('');
     setCustomError(null);
     setCustomResult(null);
     setCustomQuestion('');
     setIssuedSnapshot(null);
     setBlIssueError(null);
+    viewedBaysRef.current.clear();
     setActiveTab('inspect');
-    setOpenClause('clause-1');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setActiveBay('clause-1');
+    setScreen('cover');
   }, []);
 
   const clearedCount = useMemo(
@@ -381,261 +433,340 @@ export function App() {
     () => Object.values(clauseStatuses).filter((s) => s === 'needs_call').length,
     [clauseStatuses],
   );
+  const allClean = clearedCount === 5 && needsCallCount === 0;
 
-  // Build up to 6 dynamic stamps earned in this session
-  const earnedStamps = useMemo(() => {
-    const list: { kind: StampKind; subtitle?: string; stampedAt?: string }[] = [];
-    if (clauseStatuses['clause-1'] === 'cleared') {
-      list.push({ kind: 'opened_matches', stampedAt: stampTimes.opened_matches });
-    }
-    if (defectGameStarted) {
-      list.push({ kind: 'open_on_receipt', stampedAt: stampTimes.open_on_receipt });
-    }
-    if (defectScore !== null) {
-      list.push({
-        kind: 'human_verified',
-        subtitle: `Human-in-the-Loop · дефектов найдено: ${defectScore} из ${DEFECT_ROUNDS.length}`,
-        stampedAt: stampTimes.human_verified,
-      });
-    }
-    if (customResult?.status === 'cleared') {
-      list.push({
-        kind: 'freight_prepaid',
-        subtitle: customResult.stamp_sub,
-        stampedAt: stampTimes.freight_prepaid,
-      });
-    }
-    if (customResult?.status === 'needs_call') {
-      list.push({
-        kind: 'subject_to_call',
-        subtitle: customResult.stamp_sub,
-        stampedAt: stampTimes.subject_to_call,
-      });
-    }
-    if (budget?.demurrage_active || customResult?.status === 'demurrage' || customResult?.status === 'rate_limited') {
-      list.push({
-        kind: 'demurrage',
-        subtitle: budget?.reason,
-        stampedAt: stampTimes.demurrage,
-      });
-    }
-    return list;
-  }, [budget, clauseStatuses, customResult, defectGameStarted, defectScore, stampTimes]);
+  const defectResults = useMemo(
+    () =>
+      DEFECT_ROUNDS.map((round) => {
+        const ans = defectAnswers[round.id];
+        if (ans === undefined) return undefined;
+        return isDefectLineMatch(round, ans);
+      }),
+    [defectAnswers],
+  );
+
+  const bayStates: BayScanState[] = useMemo(() => {
+    const answeredBriefCount = Object.keys(briefAnswers).length;
+    const answeredDefectsCount = Object.keys(defectAnswers).length;
+    const aiClarity =
+      clauseStatuses['clause-5'] === 'cleared'
+        ? 100
+        : customLoading
+          ? 65
+          : customResult
+            ? Math.min(88, Math.max(45, Math.round(customResult.confidence * 100)))
+            : customInput.trim().length >= 5
+              ? 28
+              : 10;
+
+    return [
+      {
+        id: 'clause-1',
+        bayCode: 'BAY 01',
+        shortTitle: 'Инфраструктура',
+        status: clauseStatuses['clause-1'],
+        clarity:
+          clauseStatuses['clause-1'] === 'cleared'
+            ? 100
+            : Math.round((prodVisitedNodes.length / PROD_SYSTEM_NODES.length) * 85),
+        remainingItems: Math.max(0, PROD_SYSTEM_NODES.length - prodVisitedNodes.length),
+        totalItems: PROD_SYSTEM_NODES.length,
+        telemetryNote:
+          clauseStatuses['clause-1'] === 'cleared'
+            ? 'Узлы VPS подтверждены · ОК'
+            : `Узлов: ${prodVisitedNodes.length}/${PROD_SYSTEM_NODES.length}`,
+      },
+      {
+        id: 'clause-2',
+        bayCode: 'BAY 02',
+        shortTitle: 'Экономика',
+        status: clauseStatuses['clause-2'],
+        clarity:
+          clauseStatuses['clause-2'] === 'cleared'
+            ? 100
+            : Math.round((answeredBriefCount / BRIEF_STEPS.length) * 85),
+        remainingItems: Math.max(0, BRIEF_STEPS.length - answeredBriefCount),
+        totalItems: BRIEF_STEPS.length,
+        telemetryNote:
+          clauseStatuses['clause-2'] === 'cleared'
+            ? 'Экономика сбалансирована · ОК'
+            : `Шагов брифа: ${answeredBriefCount}/${BRIEF_STEPS.length}`,
+      },
+      {
+        id: 'clause-3',
+        bayCode: 'BAY 03',
+        shortTitle: 'AI-код',
+        status: clauseStatuses['clause-3'],
+        clarity:
+          clauseStatuses['clause-3'] === 'cleared'
+            ? 100
+            : defectGameStarted
+              ? Math.max(18, Math.round((answeredDefectsCount / DEFECT_ROUNDS.length) * 95))
+              : 12,
+        remainingItems: Math.max(0, DEFECT_ROUNDS.length - answeredDefectsCount),
+        totalItems: DEFECT_ROUNDS.length,
+        telemetryNote:
+          clauseStatuses['clause-3'] === 'cleared'
+            ? `Аудит пройден (${defectScore ?? 0}/${DEFECT_ROUNDS.length}) · ОК`
+            : defectGameStarted
+              ? `Аномалий: ${answeredDefectsCount}/${DEFECT_ROUNDS.length}`
+              : '6 аномалий AI-кода',
+      },
+      {
+        id: 'clause-4',
+        bayCode: 'BAY 04',
+        shortTitle: 'Стек',
+        status: clauseStatuses['clause-4'],
+        clarity:
+          clauseStatuses['clause-4'] === 'cleared'
+            ? 100
+            : Math.round((protocolVisitedSteps.length / API_PROTOCOL_STEPS.length) * 85),
+        remainingItems: Math.max(0, API_PROTOCOL_STEPS.length - protocolVisitedSteps.length),
+        totalItems: API_PROTOCOL_STEPS.length,
+        telemetryNote:
+          clauseStatuses['clause-4'] === 'cleared'
+            ? 'Протокол входа проверен · ОК'
+            : `Шагов: ${protocolVisitedSteps.length}/${API_PROTOCOL_STEPS.length}`,
+      },
+      {
+        id: 'clause-5',
+        bayCode: 'BAY 05',
+        shortTitle: 'Live AI',
+        status: clauseStatuses['clause-5'],
+        clarity: aiClarity,
+        remainingItems: clauseStatuses['clause-5'] === 'cleared' ? 0 : 1,
+        totalItems: 1,
+        scanning: customLoading,
+        telemetryNote: customLoading
+          ? 'Запрос к FastAPI + Budget Guard...'
+          : clauseStatuses['clause-5'] === 'cleared'
+            ? `Уверенность ${Math.round((customResult?.confidence ?? 0.96) * 100)}% · ОК`
+            : clauseStatuses['clause-5'] === 'needs_call'
+              ? 'Уверенность < 95% · на созвон'
+              : 'Проверка порога 95%',
+      },
+    ];
+  }, [
+    briefAnswers,
+    clauseStatuses,
+    customInput,
+    customLoading,
+    customResult,
+    defectAnswers,
+    defectGameStarted,
+    defectScore,
+    prodVisitedNodes.length,
+    protocolVisitedSteps.length,
+  ]);
+
+  const activeBayIdx = CLAUSE_ORDER.indexOf(activeBay);
+  const nextBayId =
+    activeBayIdx >= 0 && activeBayIdx < CLAUSE_ORDER.length - 1
+      ? CLAUSE_ORDER[activeBayIdx + 1]
+      : null;
+  const activeBayMeta = CLAUSE_TITLES[activeBay];
+  const activeBayStatus = clauseStatuses[activeBay];
 
   const statusTagLabel = (st: ClauseStatus) => {
-    if (st === 'cleared') return 'СНЯТА';
+    if (st === 'cleared') return 'СООТВЕТСТВУЕТ';
     if (st === 'needs_call') return 'НА СОЗВОН';
     return 'НА ДОСМОТРЕ';
   };
 
-  const clauseOrder: ClauseId[] = ['clause-1', 'clause-2', 'clause-3', 'clause-4', 'clause-5'];
-
-  return (
-    <>
-      <IntroCurtain open={introOpen} onDismiss={handleDismissIntro} />
-
-      <TerminalHeader
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
+  // SCREEN 1: Paper Bill of Lading held in front of live X-Ray Monitor
+  if (screen === 'cover') {
+    return (
+      <CoverScreen
+        initialCompany={companyName}
+        clauseStatuses={clauseStatuses}
         clearedCount={clearedCount}
-        needsCallCount={needsCallCount}
+        allClean={allClean}
         budget={budget}
-        budgetError={budgetError}
-        onOpenIntro={() => setIntroOpen(true)}
+        onEnterScanner={handleEnterScanner}
+        onJumpTab={handleJumpTabFromCover}
       />
+    );
+  }
 
-      <main className="page-shell">
-        <div className="guilloche-frame">
-          <div className="paper-fibers" aria-hidden="true" />
-          <div className="bl-watermark" aria-hidden="true">
-            {clearedCount === 5 && needsCallCount === 0 ? 'CLEAN ORIGINAL' : 'ORIGINAL'}
-          </div>
+  // SCREEN 2: Inside the IDC X-Ray Monitor (Maximum Space for Scanner + Interactive Questions)
+  return (
+    <div className="workstation-root">
+      {/* Only show TerminalHeader on secondary tabs; on 'inspect' the single 38px monitor bar handles everything! */}
+      {activeTab !== 'inspect' && (
+        <TerminalHeader
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          clearedCount={clearedCount}
+          needsCallCount={needsCallCount}
+          budget={budget}
+          budgetError={budgetError}
+          companyName={companyName}
+          onOpenIntro={() => setScreen('cover')}
+        />
+      )}
 
-          {activeTab === 'inspect' ? (
-            <BillHeader
-              activeTab={activeTab}
-              onSelectTab={handleSelectTab}
-              earnedStamps={earnedStamps}
-              sealBroken={sealBroken}
-              sealBrokenAt={sealBrokenAt}
-              onBreakSeal={handleBreakSeal}
-              onQuickJumpToClause={handleQuickJumpToClause}
+      <main className="workstation-body">
+        {activeTab === 'inspect' && (
+          <div className="workstation-inspect">
+            <XRayScannerMonitor
+              bays={bayStates}
+              activeBayId={activeBay}
+              onSelectBay={handleSelectBay}
+              mode={scannerMode}
+              onToggleMode={setScannerMode}
+              containerNo={BL_REQUISITES.containerNo}
+              clearedCount={clearedCount}
+              allClean={allClean}
+              budget={budget}
+              companyName={companyName}
+              onBackToCover={() => setScreen('cover')}
+              onOpenCertificate={() => handleSelectTab('certificate')}
+              nodesVisited={prodVisitedNodes.length}
+              briefProgress={Object.keys(briefAnswers).length}
+              defectResults={defectResults}
+              protocolVisited={protocolVisitedSteps.length}
+              aiConfidence={customResult ? customResult.confidence * 100 : null}
+              aiScanning={customLoading}
             />
-          ) : (
-            <div className="compact-doc-bar">
-              <div>
-                <div className="mono-label">CLEAN BILL OF LADING · № MOX-BL-2026-1204</div>
-                <div style={{ fontSize: '13px', fontWeight: 600 }}>
-                  Контейнер MOXU 202612 0 · Геннадий Шендеровский → MOX Creative Studio
+
+            {/* SPACIOUS LOWER DECK (~550px+ height on laptops!) */}
+            <section
+              id={activeBay}
+              className={`operator-deck operator-deck--${activeBayStatus}`}
+              aria-label="Рабочая зона активного отсека"
+            >
+              <div className="operator-deck-bar">
+                <div className="operator-deck-title-group">
+                  <span className="clause-index">{activeBayMeta.code}</span>
+                  <h1 className="operator-deck-title">{activeBayMeta.full}</h1>
+                  <span className={`clause-status-tag clause-status-tag--${activeBayStatus}`}>
+                    {statusTagLabel(activeBayStatus)}
+                  </span>
+                </div>
+
+                <div className="operator-deck-actions">
+                  {nextBayId ? (
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--compact"
+                      onClick={() => handleSelectBay(nextBayId)}
+                    >
+                      <span>К {CLAUSE_TITLES[nextBayId].code}</span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn--compact"
+                      onClick={() => handleSelectTab('certificate')}
+                    >
+                      <FileCheck2 size={14} aria-hidden="true" />
+                      <span>Выпустить Акт B/L ({clearedCount}/5)</span>
+                    </button>
+                  )}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() => handleSelectTab('inspect')}
-              >
-                ← Вернуться к досмотру ({clearedCount}/5)
-              </button>
-            </div>
-          )}
 
-          {activeTab === 'inspect' && (
-            <section aria-label="Досмотр пяти оговорок">
-              <div className="section-header">
-                <div>
-                  <div className="mono-label">CARGO INSPECTION · CLAUSES 01–05</div>
-                  <h2 className="section-title">Досмотр 5 оговорок к профилю кандидата</h2>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  onClick={() => handleSelectTab('certificate')}
-                >
-                  Перейти к финальному коносаменту ({clearedCount}/5)
-                </button>
-              </div>
-
-              <div className="clauses-stack">
-                {clauseOrder.map((id) => {
-                  const meta = CLAUSE_TITLES[id];
-                  const st = clauseStatuses[id];
-                  const isOpen = openClause === id;
-
-                  return (
-                    <article key={id} id={id} className={`clause-card clause-card--${st}`}>
-                      <button
-                        type="button"
-                        className="clause-head"
-                        aria-expanded={isOpen}
-                        onClick={() => setOpenClause(isOpen ? null : id)}
-                      >
-                        <span className="clause-head-left">
-                          <span className="clause-index">{meta.code}</span>
-                          <span className={`clause-title ${st === 'cleared' ? 'clause-title--struck' : ''}`}>
-                            {meta.full}
-                          </span>
-                        </span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          <span className={`clause-status-tag clause-status-tag--${st}`}>
-                            {statusTagLabel(st)}
-                          </span>
-                          {isOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                        </span>
-                      </button>
-
-                      {isOpen && (
-                        <>
-                          {id === 'clause-1' && (
-                            <Clause1Production
-                              isCleared={st === 'cleared'}
-                              onClear={() => markClauseCleared('clause-1')}
-                            />
-                          )}
-                          {id === 'clause-2' && (
-                            <Clause2BriefSim
-                              stepIndex={briefStepIndex}
-                              answers={briefAnswers}
-                              isCleared={st === 'cleared'}
-                              onSelectOption={handleSelectBriefOption}
-                              onChangeStep={setBriefStepIndex}
-                              onClear={() => markClauseCleared('clause-2')}
-                            />
-                          )}
-                          {id === 'clause-3' && (
-                            <Clause3Defects
-                              started={defectGameStarted}
-                              roundIndex={defectRoundIndex}
-                              answers={defectAnswers}
-                              onStartGame={handleStartDefectGame}
-                              onSelectLine={handleSelectDefectLine}
-                              onChangeRound={setDefectRoundIndex}
-                              onGoToNext={() => handleQuickJumpToClause('clause-4')}
-                            />
-                          )}
-                          {id === 'clause-4' && (
-                            <Clause4Protocol
-                              isCleared={st === 'cleared'}
-                              onClear={() => markClauseCleared('clause-4')}
-                            />
-                          )}
-                          {id === 'clause-5' && (
-                            <Clause5CustomAI
-                              questionInput={customInput}
-                              onQuestionInputChange={setCustomInput}
-                              loading={customLoading}
-                              errorMsg={customError}
-                              onSubmitCustom={handleSubmitCustom}
-                              lastResult={customResult}
-                            />
-                          )}
-                        </>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-
-              <div className="inspect-next-cta">
-                <div>
-                  <div className="mono-label">THREE (3) ORIGINALS · ИТОГОВЫЙ КОНОСАМЕНТ</div>
-                  <div style={{ fontSize: '14px', fontWeight: 600 }}>
-                    3 причины работать со мной и выпуск акта досмотра
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => handleSelectTab('certificate')}
-                >
-                  Открыть Коносамент 1/3–3/3 ({clearedCount}/5) →
-                </button>
+              <div className="operator-deck-content">
+                {activeBay === 'clause-1' && (
+                  <Clause1Production
+                    isCleared={activeBayStatus === 'cleared'}
+                    visitedIds={prodVisitedNodes}
+                    onVisitNode={handleVisitProdNode}
+                    onClear={() => markClauseCleared('clause-1')}
+                  />
+                )}
+                {activeBay === 'clause-2' && (
+                  <Clause2BriefSim
+                    stepIndex={briefStepIndex}
+                    answers={briefAnswers}
+                    isCleared={activeBayStatus === 'cleared'}
+                    onSelectOption={handleSelectBriefOption}
+                    onChangeStep={setBriefStepIndex}
+                    onClear={() => markClauseCleared('clause-2')}
+                  />
+                )}
+                {activeBay === 'clause-3' && (
+                  <Clause3Defects
+                    started={defectGameStarted}
+                    roundIndex={defectRoundIndex}
+                    answers={defectAnswers}
+                    onStartGame={handleStartDefectGame}
+                    onSelectLine={handleSelectDefectLine}
+                    onChangeRound={setDefectRoundIndex}
+                    onGoToNext={() => handleSelectBay('clause-4')}
+                  />
+                )}
+                {activeBay === 'clause-4' && (
+                  <Clause4Protocol
+                    isCleared={activeBayStatus === 'cleared'}
+                    visitedSteps={protocolVisitedSteps}
+                    onVisitStep={handleVisitProtocolStep}
+                    onClear={() => markClauseCleared('clause-4')}
+                  />
+                )}
+                {activeBay === 'clause-5' && (
+                  <Clause5CustomAI
+                    questionInput={customInput}
+                    onQuestionInputChange={setCustomInput}
+                    loading={customLoading}
+                    errorMsg={customError}
+                    onSubmitCustom={handleSubmitCustom}
+                    lastResult={customResult}
+                  />
+                )}
               </div>
             </section>
-          )}
+          </div>
+        )}
 
-          {activeTab === 'worklog' && <ShipLogView />}
+        {activeTab !== 'inspect' && (
+          <div className="workstation-scroll-view">
+            <div className="workstation-doc-container">
+              {activeTab === 'worklog' && <ShipLogView />}
+              {activeTab === 'manifest' && <CargoManifestView />}
+              {activeTab === 'certificate' && (
+                <CertificateView
+                  companyName={companyName}
+                  clauseStatuses={clauseStatuses}
+                  defectScore={defectScore}
+                  defectMaxScore={DEFECT_ROUNDS.length}
+                  customQuestion={customQuestion}
+                  customAnswer={customResult?.answer ?? null}
+                  stats={stats}
+                  statsLoading={statsLoading}
+                  onRefreshStats={() => void loadStats()}
+                  onIssueBL={handleIssueBL}
+                  blIssuing={blIssuing}
+                  blIssueError={blIssueError}
+                  issuedSnapshot={issuedSnapshot}
+                  onResetInspection={handleResetInspection}
+                />
+              )}
 
-          {activeTab === 'manifest' && <CargoManifestView />}
-
-          {activeTab === 'certificate' && (
-            <CertificateView
-              clauseStatuses={clauseStatuses}
-              defectScore={defectScore}
-              defectMaxScore={DEFECT_ROUNDS.length}
-              customQuestion={customQuestion}
-              customAnswer={customResult?.answer ?? null}
-              stats={stats}
-              statsLoading={statsLoading}
-              onRefreshStats={() => void loadStats()}
-              onIssueBL={handleIssueBL}
-              blIssuing={blIssuing}
-              blIssueError={blIssueError}
-              issuedSnapshot={issuedSnapshot}
-              onResetInspection={handleResetInspection}
-            />
-          )}
-
-          <footer className="footer-note">
-            <span>MOX · «Чистый коносамент» · Контейнер MOXU 202612 0 (ISO 6346)</span>
-            <span className="footer-links">
-              <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
-                Telegram: @NewVoshod
-              </a>
-              <a href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
-              <a
-                href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
-                target="_blank"
-                rel="noreferrer"
-              >
-                GitHub / AI_WORKLOG.md
-              </a>
-            </span>
-          </footer>
-
-          <GuillocheBar bottom />
-        </div>
+              <footer className="footer-note no-print">
+                <span>
+                  ИДК-Портал · Геннадий Шендеровский · Контейнер {BL_REQUISITES.containerNo} (ISO 6346)
+                </span>
+                <span className="footer-links">
+                  <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
+                    Telegram: @NewVoshod
+                  </a>
+                  <a href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
+                  <a
+                    href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    GitHub / AI_WORKLOG.md
+                  </a>
+                </span>
+              </footer>
+            </div>
+          </div>
+        )}
       </main>
-    </>
+    </div>
   );
 }
 

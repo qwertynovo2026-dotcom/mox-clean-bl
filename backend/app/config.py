@@ -39,6 +39,7 @@ class Settings:
     kill_switch: bool
     ip_hourly_limit: int
     telemetry_hourly_limit: int = 120
+    admin_log_token: str = ""
 
 
 def load_settings() -> Settings:
@@ -80,4 +81,5 @@ def load_settings() -> Settings:
         kill_switch=parse_strict_bool(os.getenv("KILL_SWITCH"), default=False, name="KILL_SWITCH"),
         ip_hourly_limit=ip_hourly_limit,
         telemetry_hourly_limit=telemetry_hourly_limit,
+        admin_log_token=os.getenv("ADMIN_LOG_TOKEN", "").strip(),
     )

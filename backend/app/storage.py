@@ -79,6 +79,19 @@ class Storage:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_telemetry_rl_ip ON telemetry_rate_limits(ip_hash, created_at);
+
+                CREATE TABLE IF NOT EXISTS visits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    session_id TEXT NOT NULL UNIQUE,
+                    company_name TEXT,
+                    source TEXT NOT NULL,
+                    referrer_domain TEXT,
+                    ip_hash TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_visits_created ON visits(created_at);
                 """
             )
             # Deduplicate any legacy bl_issued duplicates from d88be8f before creating unique index.
@@ -332,6 +345,143 @@ class Storage:
         finally:
             conn.close()
 
+    def record_visit(
+        self,
+        *,
+        session_id: str,
+        company_name: str | None,
+        source: str,
+        referrer_domain: str | None,
+        ip_hash: str,
+        telemetry_hourly_limit: int = 120,
+    ) -> tuple[str, dict[str, Any]]:
+        """Record or update an inspection visit with optional non-PII company label."""
+        now_iso = utc_now_iso()
+        one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            conn.execute(
+                "DELETE FROM telemetry_rate_limits WHERE created_at < ?",
+                (one_hour_ago,),
+            )
+            cnt_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM telemetry_rate_limits
+                WHERE ip_hash = ? AND created_at >= ?
+                """,
+                (ip_hash, one_hour_ago),
+            ).fetchone()
+            if int(cnt_row["cnt"]) >= telemetry_hourly_limit:
+                conn.execute("ROLLBACK;")
+                return "rate_limited", {}
+
+            conn.execute(
+                "INSERT INTO telemetry_rate_limits (created_at, ip_hash) VALUES (?, ?)",
+                (now_iso, ip_hash),
+            )
+
+            conn.execute(
+                """
+                INSERT INTO visits (
+                    created_at, updated_at, session_id, company_name, source, referrer_domain, ip_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    company_name = COALESCE(excluded.company_name, visits.company_name),
+                    source = CASE
+                        WHEN excluded.company_name IS NOT NULL THEN excluded.source
+                        ELSE visits.source
+                    END,
+                    referrer_domain = COALESCE(visits.referrer_domain, excluded.referrer_domain)
+                """,
+                (now_iso, now_iso, session_id, company_name, source, referrer_domain, ip_hash),
+            )
+            row = conn.execute(
+                """
+                SELECT created_at, updated_at, company_name, source
+                FROM visits
+                WHERE session_id = ?
+                LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            conn.execute("COMMIT;")
+            return "ok", {
+                "created_at": str(row["created_at"]) if row else now_iso,
+                "updated_at": str(row["updated_at"]) if row else now_iso,
+                "company_name": row["company_name"] if row else company_name,
+                "source": str(row["source"]) if row else source,
+            }
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def get_visits_log(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent visit log entries enriched with inspection progress (admin only)."""
+        safe_limit = max(1, min(limit, 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    v.created_at,
+                    v.updated_at,
+                    v.session_id,
+                    v.company_name,
+                    v.source,
+                    v.referrer_domain,
+                    (
+                        SELECT COUNT(DISTINCT te.clause_id)
+                        FROM telemetry_events te
+                        WHERE te.session_id = v.session_id AND te.event_type = 'bay_viewed'
+                    ) AS bays_viewed,
+                    (
+                        SELECT COUNT(DISTINCT te.clause_id)
+                        FROM telemetry_events te
+                        WHERE te.session_id = v.session_id AND te.event_type = 'clause_inspected'
+                    ) AS bays_cleared,
+                    (
+                        SELECT MAX(te.score)
+                        FROM telemetry_events te
+                        WHERE te.session_id = v.session_id AND te.event_type = 'defects_completed'
+                    ) AS defect_score,
+                    (
+                        SELECT te.verdict
+                        FROM telemetry_events te
+                        WHERE te.session_id = v.session_id AND te.event_type = 'bl_issued'
+                        LIMIT 1
+                    ) AS verdict
+                FROM visits v
+                ORDER BY v.updated_at DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+
+        return [
+            {
+                "created_at": str(r["created_at"]),
+                "updated_at": str(r["updated_at"]),
+                "session_id": str(r["session_id"]),
+                "company_name": r["company_name"],
+                "source": str(r["source"]),
+                "referrer_domain": r["referrer_domain"],
+                "bays_viewed": int(r["bays_viewed"] or 0),
+                "bays_cleared": int(r["bays_cleared"] or 0),
+                "defect_score": int(r["defect_score"]) if r["defect_score"] is not None else None,
+                "verdict": r["verdict"],
+            }
+            for r in rows
+        ]
+
     def get_stats(self) -> dict:
         with self._connect() as conn:
             clause_rows = conn.execute(
@@ -372,11 +522,31 @@ class Storage:
                 """
             ).fetchone()
 
+            visits_row = conn.execute("SELECT COUNT(*) AS cnt FROM visits").fetchone()
+
+            recent_rows = conn.execute(
+                """
+                SELECT
+                    te.created_at,
+                    te.verdict,
+                    (
+                        SELECT COUNT(DISTINCT te2.clause_id)
+                        FROM telemetry_events te2
+                        WHERE te2.session_id = te.session_id AND te2.event_type = 'clause_inspected'
+                    ) AS bays_cleared
+                FROM telemetry_events te
+                WHERE te.event_type = 'bl_issued'
+                ORDER BY te.created_at DESC
+                LIMIT 5
+                """
+            ).fetchall()
+
         clause_counts = {row["clause_id"]: int(row["cnt"]) for row in clause_rows}
         top_clause = clause_rows[0]["clause_id"] if clause_rows else None
         verdicts = {row["verdict"]: int(row["cnt"]) for row in verdict_rows}
 
         return {
+            "total_visits": int(visits_row["cnt"] or 0),
             "total_inspections": sum(verdicts.values()),
             "top_clause": top_clause,
             "clause_counts": clause_counts,
@@ -385,4 +555,12 @@ class Storage:
             "custom_queries_total": int(custom_row["total_custom"] or 0),
             "custom_escalated_to_call": int(custom_row["escalated_to_call"] or 0),
             "verdicts": verdicts,
+            "recent_runs": [
+                {
+                    "created_at": str(r["created_at"]),
+                    "verdict": str(r["verdict"]),
+                    "bays_cleared": int(r["bays_cleared"] or 0),
+                }
+                for r in recent_rows
+            ],
         }

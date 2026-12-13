@@ -41,7 +41,7 @@ def test_health_and_budget(tmp_path: Path) -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is True
-    assert body["container_no"] == "MOXU 202612 0"
+    assert body["container_no"] == "GENU 202601 6"
     assert body["demurrage_active"] is False
 
     budget_res = client.get("/api/budget")
@@ -753,3 +753,89 @@ def test_informal_ty_question_covered_while_unsupported_still_needs_call(tmp_pat
     )
     assert res_salary.status_code == 200
     assert res_salary.json()["status"] == "needs_call"
+
+
+def test_visits_recording_and_admin_log_protection(tmp_path: Path) -> None:
+    app = create_app(make_test_settings(tmp_path, admin_log_token="secret-admin-42"))
+    client = TestClient(app)
+
+    # 1) Public access without token or with wrong token must be denied (403)
+    assert client.get("/api/visits/log").status_code == 403
+    assert client.get("/api/visits/log", headers={"X-Admin-Token": "wrong"}).status_code == 403
+
+    # 2) Record visit with company name & sanitize HTML tags
+    r_visit = client.post(
+        "/api/visits",
+        json={
+            "session_id": "sess-visit-1",
+            "company_name": "  <script>Avito Tech</script>  ",
+            "source": "intro_form",
+            "referrer_domain": "t.me",
+        },
+    )
+    assert r_visit.status_code == 200
+    assert r_visit.json()["ok"] is True
+    assert "<" not in (r_visit.json()["company_name"] or "")
+    assert "Avito Tech" in (r_visit.json()["company_name"] or "")
+
+    # 3) Record bay_viewed, clause_inspected, defects_completed, bl_issued
+    assert client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-visit-1", "event_type": "bay_viewed", "clause_id": "clause-1"},
+    ).status_code == 200
+    assert client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-visit-1", "event_type": "clause_inspected", "clause_id": "clause-1"},
+    ).status_code == 200
+    assert client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-visit-1", "event_type": "defects_completed", "score": 5, "max_score": 6},
+    ).status_code == 200
+    assert client.post(
+        "/api/telemetry/event",
+        json={"session_id": "sess-visit-1", "event_type": "bl_issued", "verdict": "with_reservations"},
+    ).status_code == 200
+
+    # 4) Public stats must expose anonymous counts and recent_runs WITHOUT leaking company_name
+    stats = client.get("/api/stats").json()
+    assert stats["total_visits"] == 1
+    assert stats["total_inspections"] == 1
+    assert len(stats["recent_runs"]) == 1
+    assert stats["recent_runs"][0]["bays_cleared"] == 1
+    assert "Avito" not in json.dumps(stats, ensure_ascii=False)
+
+    # 5) Admin endpoint returns full visit details when token matches
+    log_res = client.get("/api/visits/log", headers={"X-Admin-Token": "secret-admin-42"})
+    assert log_res.status_code == 200
+    log_data = log_res.json()
+    assert log_data["total"] == 1
+    item = log_data["items"][0]
+    assert item["session_id"] == "sess-visit-1"
+    assert item["source"] == "intro_form"
+    assert item["referrer_domain"] == "t.me"
+    assert item["bays_viewed"] == 1
+    assert item["bays_cleared"] == 1
+    assert item["defect_score"] == 5
+    assert item["verdict"] == "with_reservations"
+
+
+def test_visits_log_closed_when_token_unconfigured(tmp_path: Path) -> None:
+    app = create_app(make_test_settings(tmp_path, admin_log_token=""))
+    client = TestClient(app)
+    assert client.get("/api/visits/log", headers={"X-Admin-Token": ""}).status_code == 403
+    assert client.get("/api/visits/log", headers={"X-Admin-Token": "anything"}).status_code == 403
+
+
+def test_iso_6346_container_check_digit() -> None:
+    iso_values = {
+        "A": 10, "B": 12, "C": 13, "D": 14, "E": 15, "F": 16, "G": 17, "H": 18, "I": 19,
+        "J": 20, "K": 21, "L": 23, "M": 24, "N": 25, "O": 26, "P": 27, "Q": 28, "R": 29,
+        "S": 30, "T": 31, "U": 32, "V": 34, "W": 35, "X": 36, "Y": 37, "Z": 38,
+    }
+    code = "GENU202601"
+    total = sum(
+        (iso_values[ch] if ch.isalpha() else int(ch)) * (2 ** idx)
+        for idx, ch in enumerate(code)
+    )
+    check_digit = (total % 11) % 10
+    assert check_digit == 6

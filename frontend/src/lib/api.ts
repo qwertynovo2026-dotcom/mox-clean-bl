@@ -3,6 +3,8 @@ import type {
   CustomInspectResponse,
   StatsResponse,
   TelemetryEventPayload,
+  VisitPayload,
+  VisitResponse,
 } from '../types/inspection';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -54,7 +56,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function getOrCreateSessionId(): string {
-  const storageKey = 'mox_clean_bl_session_id';
+  const storageKey = 'clean_bl_session_id';
   try {
     const existing = sessionStorage.getItem(storageKey);
     if (existing && existing.length >= 8) {
@@ -69,7 +71,7 @@ export function getOrCreateSessionId(): string {
 }
 
 export function resetSessionId(): string {
-  const storageKey = 'mox_clean_bl_session_id';
+  const storageKey = 'clean_bl_session_id';
   const generated = `insp-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
   try {
     sessionStorage.setItem(storageKey, generated);
@@ -77,6 +79,26 @@ export function resetSessionId(): string {
     // Ignore storage errors
   }
   return generated;
+}
+
+export function getCompanyFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('to') ?? params.get('company') ?? '';
+    return raw.trim().slice(0, 80);
+  } catch {
+    return '';
+  }
+}
+
+export function getReferrerDomain(): string | null {
+  try {
+    if (!document.referrer) return null;
+    const host = new URL(document.referrer).hostname.trim().toLowerCase();
+    return host ? host.slice(0, 120) : null;
+  } catch {
+    return null;
+  }
 }
 
 function assertValidBudget(data: BudgetSnapshot): BudgetSnapshot {
@@ -123,6 +145,13 @@ export interface TelemetryResponse {
 
 export async function postTelemetryEvent(payload: TelemetryEventPayload): Promise<TelemetryResponse> {
   return requestJson<TelemetryResponse>('/api/telemetry/event', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function postVisit(payload: VisitPayload): Promise<VisitResponse> {
+  return requestJson<VisitResponse>('/api/visits', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

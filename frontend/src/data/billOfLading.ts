@@ -3,34 +3,35 @@ import type {
   BriefStep,
   ClauseId,
   OriginalSheet,
+  PortfolioCase,
   SystemNode,
 } from '../types/inspection';
 
 export const BL_REQUISITES = {
-  blNumber: 'MOX-BL-2026-1204',
-  containerNo: 'MOXU 202612 0',
-  sealNumber: 'SEAL № MOX-202612',
+  blNumber: 'GEN-BL-2026-0106',
+  containerNo: 'GENU 202601 6',
+  sealNumber: 'SEAL № GEN-202601',
   isoBreakdown:
-    'ISO 6346: M(24)×1 + O(26)×2 + X(36)×4 + U(32)×8 + 2×16 + 0×32 + 2×64 + 6×128 + 1×256 + 2×512 = 2684; 2684 mod 11 = 0',
-  shipperEn: 'SHIPPER / ГРУЗООТПРАВИТЕЛЬ',
-  shipperValue: 'Геннадий Шендеровский · большой опыт в B2B и логистике (Новороссийск, МСК)',
-  consigneeEn: 'CONSIGNEE / ГРУЗОПОЛУЧАТЕЛЬ',
-  consigneeValue: 'MOX Creative Studio · Позиция: AI-first Developer (Full-time Remote)',
-  notifyEn: 'NOTIFY PARTY / УВЕДОМИТЬ',
-  notifyValue: 'Тот, кто сейчас это читает',
-  vesselEn: 'VESSEL / VOYAGE · СУДНО / РЕЙС',
-  vesselValue: 'CLEAN B/L · рейс 2026-12',
-  portLoadingEn: 'PORT OF LOADING / ПОРТ ПОГРУЗКИ',
-  portLoadingValue: 'Портовая и мультимодальная логистика',
-  portDischargeEn: 'PORT OF DISCHARGE / ПОРТ ВЫГРУЗКИ',
-  portDischargeValue: 'AI-first разработка, удалённо',
-  descriptionEn: 'DESCRIPTION OF GOODS / ОПИСАНИЕ ГРУЗА',
+    'ISO 6346: G(17)×1 + E(15)×2 + N(25)×4 + U(32)×8 + 2×16 + 0×32 + 2×64 + 6×128 + 0×256 + 1×512 = 1843; 1843 mod 11 = 6',
+  shipperEn: 'SHIPPER / ОТПРАВИТЕЛЬ',
+  shipperValue: 'Геннадий Шендеровский · AI-first Developer · опыт в B2B и логистике (Новороссийск, МСК)',
+  consigneeEn: 'CONSIGNEE / ПОЛУЧАТЕЛЬ',
+  consigneeDefault: 'Компания-ревьюер · Позиция / Задача: AI-first разработка и автоматизация',
+  notifyEn: 'NOTIFY PARTY / ИНСПЕКТОР',
+  notifyValue: 'Тимлид, CTO или рекрутер, открывший этот досмотр',
+  vesselEn: 'PORTAL / VOYAGE · ИДК / РЕЙС',
+  vesselValue: 'CLEAN B/L · X-RAY ИДК · 2026',
+  portLoadingEn: 'PORT OF LOADING / БЭКГРАУНД',
+  portLoadingValue: 'Портовая и мультимодальная логистика, B2B',
+  portDischargeEn: 'PORT OF DISCHARGE / ЦЕЛЬ',
+  portDischargeValue: 'AI-first разработка, API и автоматизация (Remote)',
+  descriptionEn: 'DESCRIPTION OF GOODS / КОМПЛЕКТАЦИЯ',
   descriptionValue:
-    '1 (один) кандидат. Комплектация: системный подход к AI, предохранители от перерасхода, бизнес-логика, прод на VPS.',
-  grossWeightEn: 'GROSS WEIGHT / ВЕС БРУТТО',
-  grossWeightValue: 'Большой опыт в B2B и логистике',
-  freightPayableEn: 'FREIGHT PAYABLE AT / ОПЛАТА ФРАХТА',
-  freightPayableValue: 'Destination (по договорённости)',
+    '1 (один) инженер. Внутри контейнера: системный контроль AI, Budget Guard, прод на VPS, бизнес-мышление.',
+  grossWeightEn: 'GROSS WEIGHT / ОПЫТ',
+  grossWeightValue: 'Практика B2B, логистики и собственного продакшена',
+  freightPayableEn: 'FORMAT / ФОРМАТ РАБОТЫ',
+  freightPayableValue: '100% Remote · Full-time или проектный пилот',
   originalsEn: 'NUMBER OF ORIGINAL B/L',
   originalsValue: 'THREE (3) — Оригиналы 1/3, 2/3, 3/3',
 };
@@ -43,33 +44,73 @@ export const FACT_TITLES: Record<string, string> = {
   F5_STACK_AND_FORMAT: 'Стек, локация и формат работы',
 };
 
-export const CLAUSE_TITLES: Record<ClauseId, { code: string; short: string; full: string }> = {
+export const CLAUSE_TITLES: Record<ClauseId, { code: string; bay: string; short: string; full: string }> = {
   'clause-1': {
-    code: 'CL-01',
-    short: 'Нет IT-найма',
-    full: 'Оговорка №1: «Нет формального опыта программистом в IT-найме»',
+    code: 'BAY 01',
+    bay: '01',
+    short: 'Инфраструктура',
+    full: 'Отсек 01 · Продакшн-архитектура на VPS (реальные узлы и инциденты)',
   },
   'clause-2': {
-    code: 'CL-02',
-    short: 'Бэкграунд и роль',
-    full: 'Оговорка №2: «Большой опыт в логистике и продажах — начнёт руководить или не поймёт задачи студии»',
+    code: 'BAY 02',
+    bay: '02',
+    short: 'Экономика и бриф',
+    full: 'Отсек 02 · Бизнес-логика из B2B (разбор клиентского брифа до кода)',
   },
   'clause-3': {
-    code: 'CL-03',
-    short: 'Дефекты AI-кода',
-    full: 'Оговорка №3 (Ядро): «Полагается на AI — пропустит баги и уязвимости»',
+    code: 'BAY 03',
+    bay: '03',
+    short: 'Карантин AI-кода',
+    full: 'Отсек 03 (Ядро) · Аудит AI-кода: найдите 6 реальных дефектов и уязвимостей',
   },
   'clause-4': {
-    code: 'CL-04',
-    short: 'Незнакомый стек',
-    full: 'Оговорка №4: «Не знает конкретных CMS / инструментов студии»',
+    code: 'BAY 04',
+    bay: '04',
+    short: 'Протокол стека',
+    full: 'Отсек 04 · Протокол входа в незнакомый API / CMS (4 инженерных шага)',
   },
   'clause-5': {
-    code: 'CL-05',
-    short: 'Свой запрос AI',
-    full: 'Оговорка №5 (Live AI): «Своя оговорка инспектора»',
+    code: 'BAY 05',
+    bay: '05',
+    short: 'Живой AI-допрос',
+    full: 'Отсек 05 (Live AI) · Свободный запрос с Budget Guard и порогом 95%',
   },
 };
+
+export const PORTFOLIO_CASES: PortfolioCase[] = [
+  {
+    id: 'case-b2b-logistics',
+    code: 'CARGO 01 · PROD',
+    title: 'Мультиагентная B2B-автоматизация в портовой логистике',
+    role: 'Архитектор и разработчик (End-to-End)',
+    stack: ['Python', 'n8n', 'PostgreSQL', 'React 19', 'TypeScript', 'Docker Compose', 'Nginx'],
+    summary:
+      'Собственный обезличенный продакшн-проект на VPS: 4 узкоспециализированных AI-агента (закупка, КП, коммуникации, CRM), нормализация 712 маршрутов и 255 портов, единый LLM-шлюз с Budget Guard и порогом 95%.',
+    impact: 'Автоматизировал рутину расчёта ставок и контроль маржи без неконтролируемого расхода токенов и галлюцинаций по ставкам.',
+  },
+  {
+    id: 'case-clean-bl',
+    code: 'CARGO 02 · LIVE',
+    title: '«Чистый коносамент» — интерактивный ИДК-портал и RAG-аудит',
+    role: 'Полный цикл: идея, UX, FastAPI + React + VPS',
+    stack: ['FastAPI', 'Pydantic v2', 'SQLite WAL', 'React 19', 'TypeScript', 'pytest'],
+    summary:
+      'Этот самый сайт: X-Ray сканер 5 инженерных отсеков, игра по поиску реальных дефектов AI-кода, атомарный Budget Guard (BEGIN IMMEDIATE), журнал визитов и строгий anti-hallucination пост-валидатор.',
+    impact: 'Покрыто 23 автотестами pytest (включая MockTransport и защиту от утечек), работает на 375px без сторонних UI-комбайнов.',
+    linkLabel: 'Открыть репозиторий и AI_WORKLOG.md',
+    linkUrl: 'https://github.com/qwertynovo2026-dotcom/mox-clean-bl',
+  },
+  {
+    id: 'case-b2b-ops',
+    code: 'CARGO 03 · B2B',
+    title: 'Оптимизация цепочек поставок и парсинг тарифных сеток',
+    role: 'B2B-практика и автоматизация расчётов',
+    stack: ['Python', 'REST API', 'Telegram Bot API', 'SQL', 'Webhooks'],
+    summary:
+      'Перевод хаотичных прайсов судоходных линий и перевозчиков в структурированную БД с UN/LOCODE алиасами, проверкой HMAC-подписей вебхуков и мгновенными алертами менеджеру в Telegram.',
+    impact: 'В B2B-практике (2024–2025) системная работа с маршрутами и пулом перевозчиков снизила логистические затраты на 25% и себестоимость на 15%.',
+  },
+];
 
 export const PROD_SYSTEM_NODES: SystemNode[] = [
   {

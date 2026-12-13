@@ -33,44 +33,21 @@ export function Clause2BriefSim({
   const riskLevel =
     correctCount >= 4 ? 'НИЗКИЙ' : correctCount >= 2 ? 'СРЕДНИЙ' : 'ВЫСОКИЙ';
   const riskColor =
-    correctCount >= 4
-      ? 'var(--stamp-clean)'
-      : correctCount >= 2
-        ? 'var(--stamp-warn)'
-        : 'var(--stamp-demurrage)';
+    correctCount >= 4 ? '#34D399' : correctCount >= 2 ? '#FBBF24' : '#FB7185';
 
   return (
-    <div className="clause-body">
-      <div className="callout">
-        <strong>Запрос клиента студии:</strong>{' '}
-        <em>
-          «Нужен AI-бот на сайт и в Telegram: сам отвечает, принимает заявки и считает стоимость.
-          Как у конкурентов, только умнее. Запуск к выставке через 3 недели, бюджет обсудим».
-        </em>
-      </div>
+    <div className="console-split">
+      <div className="console-col console-col--left">
+        <div className="callout console-brief-quote">
+          <strong>Бриф клиента:</strong>{' '}
+          <em>
+            «Нужен AI-бот на сайт и в Telegram: отвечает, принимает заявки и сам считает цену.
+            Как у конкурентов, только умнее. Запуск через 3 недели».
+          </em>
+        </div>
 
-      <div className="sim-metrics">
-        <div className="metric-box">
-          <div className="metric-label">Срок запуска</div>
-          <div className="metric-val">3 недели</div>
-        </div>
-        <div className="metric-box">
-          <div className="metric-label">Риск переделок</div>
-          <div className="metric-val" style={{ color: riskColor }}>
-            {riskLevel}
-          </div>
-        </div>
-        <div className="metric-box">
-          <div className="metric-label">Верных решений</div>
-          <div className="metric-val">
-            {correctCount} / {totalSteps}
-          </div>
-        </div>
-      </div>
-
-      <div className="detail-panel">
         <div className="detail-meta">
-          {currentStep.title} (шаг {stepIndex + 1} из {totalSteps})
+          {currentStep.title} (шаг {stepIndex + 1} / {totalSteps})
         </div>
 
         <div className="check-list" role="radiogroup" aria-label={currentStep.title}>
@@ -89,19 +66,56 @@ export function Clause2BriefSim({
                 onClick={() => onSelectOption(currentStep.step, opt.id)}
               >
                 <span className="mono-label">Вариант {opt.key}</span>
-                <span style={{ fontSize: '13.5px', fontWeight: 500 }}>{opt.label}</span>
+                <span style={{ fontSize: '13px', fontWeight: 500 }}>{opt.label}</span>
               </button>
             );
           })}
         </div>
+      </div>
 
-        {chosenOption && (
+      <div className="console-col console-col--right">
+        <div className="sim-metrics sim-metrics--compact">
+          <div className="metric-box">
+            <div className="metric-label">Срок</div>
+            <div className="metric-val">3 нед.</div>
+          </div>
+          <div className="metric-box">
+            <div className="metric-label">Риск</div>
+            <div className="metric-val" style={{ color: riskColor }}>
+              {riskLevel}
+            </div>
+          </div>
+          <div className="metric-box">
+            <div className="metric-label">Баланс</div>
+            <div className="metric-val">
+              {correctCount}/{totalSteps}
+            </div>
+          </div>
+        </div>
+
+        {chosenOption ? (
           <div className={`callout ${chosenOption.isRecommended ? 'callout--ok' : 'callout--warn'}`}>
             {chosenOption.feedback}
           </div>
+        ) : (
+          <div className="detail-panel console-panel">
+            <div className="detail-meta">ОЖИДАНИЕ РЕШЕНИЯ ИНСПЕКТОРА</div>
+            <p className="lead-note">
+              Выберите вариант ответа слева — на рентгене выше выровняется «перекос груза» и
+              снизится риск срыва сроков.
+            </p>
+          </div>
         )}
 
-        <div className="btn-row">
+        {allAnswered && (
+          <div className="callout callout--ok" style={{ fontSize: '12.5px' }}>
+            <strong>MVP (3 недели):</strong> сайт + Telegram + FAQ + сбор заявок в CRM; точную цену
+            подтверждает менеджер, а калькулятор идёт во 2-й этап. В B2B-практике такой подход давал
+            −25% логистических затрат.
+          </div>
+        )}
+
+        <div className="btn-row console-action-row">
           {stepIndex > 0 && (
             <button
               type="button"
@@ -118,49 +132,22 @@ export function Clause2BriefSim({
               disabled={!chosenOption}
               onClick={() => onChangeStep(stepIndex + 1)}
             >
-              Следующий шаг ({stepIndex + 2}/{totalSteps})
+              Шаг {stepIndex + 2}/{totalSteps} →
             </button>
           )}
+          <button
+            type="button"
+            className="btn"
+            onClick={onClear}
+            disabled={isCleared || !allAnswered}
+          >
+            {isCleared
+              ? 'Отсек 02 подтверждён'
+              : allAnswered
+                ? 'Закрыть отсек 02'
+                : `Ответьте на все ${totalSteps} шага`}
+          </button>
         </div>
-      </div>
-
-      {allAnswered && (
-        <div className="callout callout--ok">
-          <div>
-            <strong>
-              Как я обычно раскладываю такой бриф (по вашим ответам риск переделок: {riskLevel}):
-            </strong>
-          </div>
-          <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: '13.5px' }}>
-            <li>
-              <strong>MVP к выставке (3 недели):</strong> сайт + Telegram, ответы по FAQ, сбор
-              заявок в CRM, расчёт стоимости подтверждает менеджер.
-            </li>
-            <li>
-              <strong>Второй этап после выставки:</strong> калькулятор стоимости на реальных данных
-              о заявках.
-            </li>
-          </ul>
-          <div style={{ fontSize: '13px', fontStyle: 'italic' }}>
-            «Именно так я разбирал запросы клиентов в логистике и B2B. Код здесь — последний шаг, а
-            не первый».
-          </div>
-        </div>
-      )}
-
-      <div className="btn-row">
-        <button
-          type="button"
-          className="btn"
-          onClick={onClear}
-          disabled={isCleared || !allAnswered}
-        >
-          {isCleared
-            ? 'Оговорка №2 снята'
-            : allAnswered
-              ? 'Подтвердить продуктовый подход и снять оговорку №2'
-              : `Пройдите все ${totalSteps} шага брифа для снятия оговорки`}
-        </button>
       </div>
     </div>
   );

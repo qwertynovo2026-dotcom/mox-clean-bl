@@ -217,7 +217,7 @@ def is_grounded_llm_answer(
     }
     selected_ascii = {tok.lower() for tok in ASCII_WORD_RE.findall(selected_facts_text)}
     question_ascii = {tok.lower() for tok in ASCII_WORD_RE.findall(question)}
-    allowed_ascii = (selected_ascii or all_facts_ascii) | {"mox"}
+    allowed_ascii = (selected_ascii or all_facts_ascii) | {"genu", "idk"}
     if not is_cleared:
         allowed_ascii |= question_ascii | all_facts_ascii
 

@@ -1,4 +1,5 @@
-import { Anchor, BookOpen, FileCheck2, HelpCircle, PackageCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Building2, HelpCircle, ScanLine, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { BL_REQUISITES } from '../data/billOfLading';
 import type { ActiveTab, BudgetSnapshot } from '../types/inspection';
 
 interface TerminalHeaderProps {
@@ -8,6 +9,7 @@ interface TerminalHeaderProps {
   needsCallCount: number;
   budget: BudgetSnapshot | null;
   budgetError: string | null;
+  companyName: string;
   onOpenIntro: () => void;
 }
 
@@ -18,107 +20,104 @@ export function TerminalHeader({
   needsCallCount,
   budget,
   budgetError,
+  companyName,
   onOpenIntro,
 }: TerminalHeaderProps) {
-  const blStatusText =
-    clearedCount === 5 && needsCallCount === 0
-      ? 'Чистый коносамент'
-      : needsCallCount > 0
-        ? `С оговорками (${needsCallCount})`
-        : 'На досмотре';
-
-  const statusPillClass =
-    clearedCount === 5 && needsCallCount === 0
-      ? 'pill pill--clean'
-      : needsCallCount > 0
-        ? 'pill pill--warn'
-        : 'pill';
-
   const demurrage = budget?.demurrage_active ?? false;
+  const spendPct = budget
+    ? Math.min(100, Math.round((budget.cost_today_usd / Math.max(0.0001, budget.daily_budget_usd)) * 100))
+    : 0;
 
   return (
-    <header className="terminal-bar">
-      <div className="terminal-inner">
-        <div className="terminal-top-row">
-          <div className="terminal-status-group">
-            <span className="pill">
-              <Anchor size={14} aria-hidden="true" />
-              <strong>MOXU 202612 0</strong>
-            </span>
-            <span className="pill">Оговорок снято: {clearedCount} / 5</span>
-            <span className={statusPillClass}>{blStatusText}</span>
-            <button
-              type="button"
-              className="pill pill--action"
-              onClick={onOpenIntro}
-              title="Показать стартовую памятку инспектора"
-            >
-              <HelpCircle size={13} aria-hidden="true" />
-              <span>Куда я попал?</span>
-            </button>
-          </div>
+    <header className="ws-topbar no-print">
+      <div className="ws-topbar-left">
+        <button
+          type="button"
+          className="ws-brand-btn"
+          onClick={() => onSelectTab('inspect')}
+          title="На главный экран ИДК-сканера"
+        >
+          <ScanLine size={15} aria-hidden="true" />
+          <span className="ws-brand-code">ИДК // {BL_REQUISITES.containerNo}</span>
+          <span className="ws-brand-author">Геннадий Шендеровский</span>
+        </button>
 
-          <div className="budget-strip" aria-label="Статус Budget Guard">
-            {budget ? (
-              <>
-                <span className={demurrage ? 'pill pill--danger' : 'pill'}>
-                  {demurrage ? (
-                    <ShieldAlert size={13} aria-hidden="true" />
-                  ) : (
-                    <ShieldCheck size={13} aria-hidden="true" />
-                  )}
-                  Budget Guard: ${budget.cost_today_usd.toFixed(4)} / ${budget.daily_budget_usd.toFixed(2)}
-                </span>
-                <span className="pill">
-                  Запросы: {budget.calls_today} / {budget.daily_max_calls}
-                </span>
-                <span className={budget.kill_switch || demurrage ? 'pill pill--danger' : 'pill'}>
-                  Kill Switch: {budget.kill_switch ? 'ON (ДЕМЕРЕДЖ)' : 'OFF'}
-                </span>
-              </>
-            ) : (
-              <span className="pill">
-                {budgetError ? `API оффлайн (${budgetError})` : 'Budget Guard: проверка...'}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <nav className="terminal-nav" aria-label="Разделы документа">
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'inspect' ? 'nav-tab--active' : ''}`}
-            onClick={() => onSelectTab('inspect')}
-          >
-            <PackageCheck size={15} aria-hidden="true" />
-            <span>Досмотр (5)</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'worklog' ? 'nav-tab--active' : ''}`}
-            onClick={() => onSelectTab('worklog')}
-          >
-            <BookOpen size={15} aria-hidden="true" />
-            <span>Судовой журнал</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'manifest' ? 'nav-tab--active' : ''}`}
-            onClick={() => onSelectTab('manifest')}
-          >
-            <Anchor size={15} aria-hidden="true" />
-            <span>Манифест стека</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === 'certificate' ? 'nav-tab--active' : ''}`}
-            onClick={() => onSelectTab('certificate')}
-          >
-            <FileCheck2 size={15} aria-hidden="true" />
-            <span>Коносамент 1/3–3/3</span>
-          </button>
-        </nav>
+        <button
+          type="button"
+          className="ws-company-btn"
+          onClick={onOpenIntro}
+          title="Указать или изменить компанию-получателя"
+        >
+          <Building2 size={13} aria-hidden="true" />
+          <span>{companyName ? companyName : '+ Компания'}</span>
+        </button>
       </div>
+
+      <div className="ws-budget" aria-label="Статус Budget Guard">
+        {budget ? (
+          <>
+            <span className="ws-budget-label">
+              {demurrage ? (
+                <ShieldAlert size={12} aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={12} aria-hidden="true" />
+              )}
+              <span>BUDGET</span>
+            </span>
+            <div className="ws-budget-track" aria-hidden="true">
+              <div
+                className={`ws-budget-fill ${demurrage ? 'ws-budget-fill--danger' : ''}`}
+                style={{ width: `${Math.max(5, spendPct)}%` }}
+              />
+            </div>
+            <span className="ws-budget-val">
+              ${budget.cost_today_usd.toFixed(3)} / ${budget.daily_budget_usd.toFixed(2)}
+            </span>
+          </>
+        ) : (
+          <span className="ws-budget-val">{budgetError ? 'API OFFLINE' : 'SYNC...'}</span>
+        )}
+      </div>
+
+      <nav className="ws-nav" aria-label="Разделы монитора ИДК">
+        <button
+          type="button"
+          className={`ws-tab ${activeTab === 'inspect' ? 'ws-tab--active' : ''}`}
+          onClick={() => onSelectTab('inspect')}
+        >
+          <span>СКАНЕР ({clearedCount}/5)</span>
+        </button>
+        <button
+          type="button"
+          className={`ws-tab ${activeTab === 'manifest' ? 'ws-tab--active' : ''}`}
+          onClick={() => onSelectTab('manifest')}
+        >
+          <span>ПРОЕКТЫ</span>
+        </button>
+        <button
+          type="button"
+          className={`ws-tab ${activeTab === 'worklog' ? 'ws-tab--active' : ''}`}
+          onClick={() => onSelectTab('worklog')}
+        >
+          <span>ЖУРНАЛ</span>
+        </button>
+        <button
+          type="button"
+          className={`ws-tab ${activeTab === 'certificate' ? 'ws-tab--active' : ''} ${clearedCount === 5 && needsCallCount === 0 ? 'ws-tab--clean' : ''}`}
+          onClick={() => onSelectTab('certificate')}
+        >
+          <span>АКТ B/L</span>
+        </button>
+        <button
+          type="button"
+          className="ws-help-btn"
+          onClick={onOpenIntro}
+          title="О проекте / указать компанию"
+          aria-label="Справка и настройка компании"
+        >
+          <HelpCircle size={15} aria-hidden="true" />
+        </button>
+      </nav>
     </header>
   );
 }
