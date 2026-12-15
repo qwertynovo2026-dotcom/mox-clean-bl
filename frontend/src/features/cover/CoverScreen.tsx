@@ -1,267 +1,190 @@
-import { ArrowRight, Building2, CheckCircle2, FileCheck2, Lock, ScanLine } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { BL_REQUISITES, CLAUSE_TITLES } from '../../data/billOfLading';
-import type { ActiveTab, BudgetSnapshot, ClauseId, ClauseStatus } from '../../types/inspection';
+import { ArrowDown, ArrowUp, ArrowUpRight, Menu, ScanLine, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import type { ActiveTab, ClauseId } from '../../types/inspection';
+import { PortfolioProjects } from './PortfolioProjects';
+import { ShipDiagram } from './ShipDiagram';
+import { ProjectScanner } from '../scanner/ProjectScanner';
 
 interface CoverScreenProps {
   initialCompany: string;
-  clauseStatuses: Record<ClauseId, ClauseStatus>;
+  hasProgress: boolean;
   clearedCount: number;
   allClean: boolean;
-  budget: BudgetSnapshot | null;
-  onEnterScanner: (companyName: string, skipped: boolean) => void;
+  onEnterScanner: (companyName: string, skipped: boolean, bay?: ClauseId) => void;
   onJumpTab: (tab: Exclude<ActiveTab, 'inspect'>, companyName: string) => void;
 }
 
-const CLAUSE_ORDER: ClauseId[] = ['clause-1', 'clause-2', 'clause-3', 'clause-4', 'clause-5'];
+const TELEGRAM = 'https://t.me/NewVoshod';
+const GITHUB = 'https://github.com/qwertynovo2026-dotcom';
 
-function CoverBarcode() {
-  const widths = [2, 1, 1, 2, 3, 1, 2, 1, 1, 3, 1, 2, 2, 1, 1, 2, 1, 3, 2, 1, 1, 2, 3, 1];
-  let x = 2;
+function Masthead({ onTechnologies }: { onTechnologies: () => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const menu = useRef<HTMLButtonElement>(null);
+
+  function closeMenu() {
+    setExpanded(false);
+    menu.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <svg className="cover-barcode-svg" viewBox="0 0 104 28" aria-hidden="true">
-      {widths.map((w, i) => {
-        const rectX = x;
-        x += w + (i % 2 === 0 ? 1.5 : 2);
-        return i % 2 === 0 ? (
-          <rect key={i} x={rectX} y="1" width={w} height="19" fill="currentColor" />
-        ) : null;
-      })}
-      <text
-        x="52"
-        y="27"
-        textAnchor="middle"
-        fontSize="6"
-        fontFamily="var(--font-mono)"
-        fill="currentColor"
-        letterSpacing="1"
-      >
-        GENU 202601 6
-      </text>
-    </svg>
+    <header className="folio-width folio-masthead"
+      onKeyDown={event => {
+        if (expanded && event.key === 'Escape') closeMenu();
+      }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
+      }}
+    >
+      <a className="folio-mark" onClick={() => setExpanded(false)} href="#portfolio" aria-label="Чистый коносамент, в начало">
+        <svg width="41" height="36" viewBox="0 0 41 36" aria-hidden="true">
+          <path fill="currentColor" d="M1 4h16v13H1zM20 4h17l-5 6.5 5 6.5H20zM1 20h36l-7 9H8z"/>
+          <path fill="var(--folio-red)" d="M1 32h36v2H1z"/>
+          <path fill="var(--folio-paper)" d="m1 4 16 13V4z"/>
+        </svg>
+        <span>Чистый коносамент</span>
+      </a>
+      <button ref={menu} className="folio-menu" type="button" aria-controls="folio-links"
+        aria-label={expanded ? 'Закрыть меню' : 'Открыть меню'} aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>
+        {expanded ? <X size={23} /> : <Menu size={23} />}
+      </button>
+      <nav id="folio-links" className="folio-links" aria-label="Разделы портфолио"
+        onClick={() => setExpanded(false)}>
+        <a href="#inspection">Что внутри</a>
+        <a href="#projects">Проекты</a>
+        <a href="#process">Как я работаю</a>
+        <button type="button" onClick={() => {
+          if (expanded) closeMenu();
+          onTechnologies();
+        }}>Технологии</button>
+        <a href="#about">Обо мне и контакты</a>
+      </nav>
+      <div className="folio-social">
+        <a href={GITHUB} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={16} /></a>
+        <a href={TELEGRAM} target="_blank" rel="noreferrer">Telegram <ArrowUpRight size={16} /></a>
+      </div>
+    </header>
   );
 }
 
 export function CoverScreen({
   initialCompany,
-  clauseStatuses,
+  hasProgress,
   clearedCount,
   allClean,
-  budget,
   onEnterScanner,
   onJumpTab,
 }: CoverScreenProps) {
-  const [companyInput, setCompanyInput] = useState(initialCompany);
-
-  useEffect(() => {
-    setCompanyInput(initialCompany);
-  }, [initialCompany]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = companyInput.trim();
-    onEnterScanner(cleaned, !cleaned);
-  };
+  const company = initialCompany.trim();
+  const inspect = (bay?: ClauseId) => onEnterScanner(company, !company, bay);
+  const scannerLabel = hasProgress && !allClean ? 'Продолжить досмотр' : 'Открыть досмотр';
 
   return (
-    <div className="cover-stage">
-      {/* LIVE BACKGROUND LAYER: Glowing X-Ray Monitor & 40ft Container Silhouette behind the paper */}
-      <div className="cover-backdrop" aria-hidden="true">
-        <div className="cover-backdrop-grid" />
-        <div className="cover-backdrop-hud">
-          <span>ИДК-ПОРТАЛ // 120 kV X-RAY STANDBY</span>
-          <span>
-            {BL_REQUISITES.containerNo} ·{' '}
-            {budget ? `BUDGET $${budget.cost_today_usd.toFixed(3)} / $${budget.daily_budget_usd.toFixed(2)}` : 'READY'}
-          </span>
-        </div>
-
-        {/* Stylized distant 40ft container inside glowing monitor */}
-        <div className="cover-bg-monitor-frame">
-          <div className="cover-bg-arch">
-            <div className="cover-bg-sweep" />
-          </div>
-          <div className="cover-bg-container">
-            <div className="cover-bg-rail" />
-            <div className="cover-bg-bays">
-              <span>BAY 01</span>
-              <span>BAY 02</span>
-              <span>BAY 03</span>
-              <span>BAY 04</span>
-              <span>BAY 05</span>
+    <div className="folio" id="portfolio">
+      <Masthead onTechnologies={() => onJumpTab('manifest', company)} />
+      <main>
+        <section className="folio-width folio-hero" aria-labelledby="folio-name">
+          <div className="folio-intro">
+            <div className="folio-eyebrow">
+              <span className="folio-rule" /> Новороссийск · Удалённая работа
             </div>
-            <div className="cover-bg-rail" />
-            <div className="cover-bg-wheels">
-              <span />
-              <span />
-              <span />
-              <span />
-            </div>
-          </div>
-          <div className="cover-bg-track" />
-        </div>
-      </div>
-
-      {/* FOREGROUND LAYER: Tactile Paper Bill of Lading held in front of the X-Ray Monitor */}
-      <main className="cover-sheet-wrap">
-        <article className="cover-paper-sheet">
-          <div className="cover-guilloche" aria-hidden="true" />
-
-          <header className="cover-sheet-head">
-            <div className="cover-head-left">
-              <div className="cover-kicker">
-                CLEAN BILL OF LADING · № {BL_REQUISITES.blNumber} · ПОРТОВЫЙ ДОСМОТР
-              </div>
-              <h1 className="cover-title">ЧИСТЫЙ КОНОСАМЕНТ</h1>
-              <p className="cover-lead">
-                Интерактивное портфолио <strong>Геннадия Шендеровского</strong> (AI-first
-                Developer). Данные груза закрыты до прохождения рентген-досмотра на мониторе ИДК.
-              </p>
-            </div>
-
-            <div className="cover-head-right">
-              <CoverBarcode />
-              <div
-                className={`cover-status-stamp ${allClean ? 'cover-status-stamp--clean' : ''}`}
-                role="status"
-              >
-                {allClean ? 'CLEAN ON BOARD · 5/5' : 'ТРЕБУЕТСЯ ИДК-ДОСМОТР'}
-              </div>
-            </div>
-          </header>
-
-          {/* Compact Requisites + Direct Optional Company Line */}
-          <form className="cover-form" onSubmit={handleSubmit}>
-            <div className="cover-meta-grid">
-              <div className="cover-meta-cell">
-                <span className="cover-cell-label">SHIPPER / ОТПРАВИТЕЛЬ</span>
-                <span className="cover-cell-val">
-                  Геннадий Шендеровский · B2B / логистика / AI-разработка (Remote, МСК)
-                </span>
-              </div>
-
-              <div className="cover-meta-cell cover-meta-cell--input">
-                <label htmlFor="cover-company-input" className="cover-cell-label">
-                  <Building2 size={12} aria-hidden="true" />
-                  <span>CONSIGNEE / ПОЛУЧАТЕЛЬ (КОМПАНИЯ — ПО ЖЕЛАНИЮ)</span>
-                </label>
-                <input
-                  id="cover-company-input"
-                  type="text"
-                  className="cover-company-input"
-                  maxLength={80}
-                  value={companyInput}
-                  onChange={(e) => setCompanyInput(e.target.value)}
-                  placeholder="Впишите компанию (например, Avito) или оставьте пустым"
-                />
-              </div>
-            </div>
-
-            {/* Redacted / Verified Cargo Manifest Preview */}
-            <div className="cover-manifest-box">
-              <div className="cover-manifest-head">
-                <span className="cover-cell-label">
-                  CARGO DECLARATION · 5 ОТСЕКОВ КОНТЕЙНЕРА {BL_REQUISITES.containerNo}
-                </span>
-                <span className="cover-manifest-count">
-                  Подтверждено: <strong>{clearedCount} / 5</strong>
-                </span>
-              </div>
-
-              <div className="cover-redacted-list">
-                {CLAUSE_ORDER.map((id) => {
-                  const meta = CLAUSE_TITLES[id];
-                  const st = clauseStatuses[id];
-                  const isCleared = st === 'cleared';
-                  const isCall = st === 'needs_call';
-                  return (
-                    <div
-                      key={id}
-                      className={`cover-redacted-row ${isCleared ? 'cover-redacted-row--ok' : ''}`}
-                    >
-                      <span className="cover-row-code">{meta.code}</span>
-                      <span className="cover-row-title">{meta.short}</span>
-                      {isCleared ? (
-                        <span className="cover-row-status cover-row-status--ok">
-                          <CheckCircle2 size={13} aria-hidden="true" />
-                          <span>СООТВЕТСТВУЕТ</span>
-                        </span>
-                      ) : isCall ? (
-                        <span className="cover-row-status cover-row-status--call">
-                          <span>НА СОЗВОН</span>
-                        </span>
-                      ) : (
-                        <span className="cover-row-redacted" aria-label="Данные скрыты до досмотра">
-                          <Lock size={11} aria-hidden="true" />
-                          <span className="redacted-bar" />
-                          <span>НЕ ПОДТВЕРЖДЕНО</span>
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Main CTA directly entering Screen 2 (Inside X-Ray Monitor) */}
-            <div className="cover-actions">
-              <button type="submit" className="cover-primary-cta">
-                <ScanLine size={17} aria-hidden="true" />
-                <span>
-                  {clearedCount > 0 ? `Продолжить ИДК-досмотр (${clearedCount}/5)` : 'Перейти к ИДК-досмотру'}
-                </span>
-                <ArrowRight size={17} aria-hidden="true" />
+            {initialCompany && <p className="folio-for">Для {initialCompany}</p>}
+            <h1 id="folio-name">Геннадий<br />Шендеровский</h1>
+            <p className="folio-role">Разработчик на Python и TypeScript</p>
+            <p className="folio-summary">
+              В портовой логистике я сравнивал ставки перевозчиков вручную. Чтобы собрать их в одном месте, я создал
+              {' '}<a href="#newlog">NewLog AI</a>. Ещё я разрабатываю САПР для каркасных домов и пишу браузерные игры.
+            </p>
+            <div className="folio-actions">
+              <a className="folio-button" href="#projects">
+                Посмотреть проекты <ArrowDown size={18} />
+              </a>
+              <button type="button" className="folio-secondary" onClick={() => inspect()}>
+                <ScanLine size={19} /> {hasProgress ? scannerLabel : 'Досмотр · 5 заданий'}
               </button>
+            </div>
+          </div>
+          <ShipDiagram />
+        </section>
 
-              <div className="cover-secondary-links">
-                <button
-                  type="button"
-                  className="cover-text-btn"
-                  onClick={() => onJumpTab('manifest', companyInput.trim())}
-                >
-                  Проекты и стек
+        <section id="inspection" className="folio-inspection" aria-labelledby="cargo-heading">
+          <ProjectScanner />
+          <div className="folio-width folio-inspection-entry">
+            <div>
+              <h3>Интерактивный досмотр</h3>
+              <p>Выберите любое из пяти заданий. Можно разобрать бриф клиента, найти ошибку в коде или спросить AI о моих проектах.</p>
+            </div>
+            <div className="folio-actions">
+              <button type="button" className="folio-button" onClick={() => inspect()}>
+                <ScanLine size={19} /> {scannerLabel}
+              </button>
+              {hasProgress && (
+                <button type="button" className="folio-text" onClick={() => onJumpTab('certificate', company)}>
+                  Акт досмотра · {clearedCount}/5
                 </button>
-                <span className="cover-dot" aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  className="cover-text-btn"
-                  onClick={() => onJumpTab('worklog', companyInput.trim())}
-                >
-                  Судовой журнал
-                </button>
-                <span className="cover-dot" aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  className="cover-text-btn"
-                  onClick={() => onJumpTab('certificate', companyInput.trim())}
-                >
-                  <FileCheck2 size={13} aria-hidden="true" />
-                  <span>Акт B/L</span>
-                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <PortfolioProjects onInspect={inspect} />
+
+        <section id="process" className="folio-width folio-split folio-story" aria-labelledby="process-heading">
+          <div>
+            <div className="folio-eyebrow">Из судового журнала</div>
+            <h2 id="process-heading">Как я работаю</h2>
+          </div>
+          <div>
+            <h3>Что пропустили семь тестов</h3>
+            <p>Я использую AI для написания кода. Когда проверял ассистента для этого сайта,
+              запустил тесты без ключа API. Все семь прошли, а с ключом запрос даже не доходил до модели.</p>
+            <p>При ревью нашли ошибку в шаблоне запроса. Я исправил подстановку данных и добавил
+              тест с имитацией ответа модели. Теперь эта ошибка есть в шестом раунде игры.</p>
+            <div className="folio-actions">
+              <button type="button" className="folio-button" onClick={() => inspect('clause-3')}>Найти ошибку в коде</button>
+              <div className="folio-reading">
+                <button type="button" className="folio-text" onClick={() => onJumpTab('worklog', company)}>Судовой журнал</button>
+                <button type="button" className="folio-text" onClick={() => onJumpTab('manifest', company)}>Технологии</button>
               </div>
             </div>
-          </form>
+          </div>
+        </section>
 
-          <footer className="cover-sheet-foot">
-            <span>Личные данные не собираются · поле компании необязательное</span>
-            <span>
-              <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
-                @NewVoshod
+        <section id="about" className="folio-width folio-split folio-story folio-about" aria-labelledby="about-heading">
+          <header>
+            <div className="folio-eyebrow">Новороссийск · МСК</div>
+            <h2 id="about-heading">Обо мне</h2>
+          </header>
+          <img
+            className="folio-portrait"
+            src="/portfolio/gennady-shenderovsky.jpg"
+            alt="На рисунке Геннадий Шендеровский стоит у перил набережной. Вдали видны корабли и горы."
+            width={710}
+            height={1272}
+            loading="lazy"
+            decoding="async"
+          />
+          <div>
+            <p>В Новороссийске я работал с морскими и мультимодальными перевозками.
+              Подбирал маршруты, договаривался с перевозчиками и считал стоимость доставки.
+              Так я узнал, сколько времени уходит на разбор писем и сверку прайсов.</p>
+            <p>Опыт разработки я получил на собственных проектах. Сейчас ищу удалённую работу
+              на полный день. Хочу и дальше работать над автоматизацией заявок, документов и расчётов.</p>
+            <div className="folio-actions">
+              <a className="folio-button" href={TELEGRAM} target="_blank" rel="noreferrer">
+                Написать в Telegram <ArrowUpRight size={17} />
               </a>
-              {' · '}
-              <a
-                href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
-                target="_blank"
-                rel="noreferrer"
-              >
-                GitHub
-              </a>
-            </span>
-          </footer>
-
-          <div className="cover-guilloche cover-guilloche--bottom" aria-hidden="true" />
-        </article>
+              <a className="folio-text" href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
+              <button type="button" className="folio-text" onClick={() => inspect('clause-5')}>Спросить AI обо мне</button>
+            </div>
+          </div>
+        </section>
       </main>
+      <footer className="folio-width folio-footer">
+        <a href={TELEGRAM} target="_blank" rel="noreferrer">@NewVoshod <ArrowUpRight size={16} /></a>
+        <a href={GITHUB} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={16} /></a>
+        <a href="#portfolio">Наверх <ArrowUp size={16} /></a>
+      </footer>
     </div>
   );
 }

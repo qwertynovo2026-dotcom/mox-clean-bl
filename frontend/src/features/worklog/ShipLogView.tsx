@@ -1,94 +1,63 @@
-import { AI_FEATURED_EPISODE, WORKFLOW_META, WORKLOG_STAGES } from '../../data/workflowLog';
+import { Plus } from 'lucide-react';
+import { WORKLOG_STAGES } from '../../data/workflowLog';
 
 export function ShipLogView() {
   return (
-    <section aria-label="Судовой журнал AI Workflow">
-      <div className="section-header">
+    <section aria-labelledby="log-title">
+      <div className="doc-kicker">Чистый коносамент · Декабрь 2026</div>
+      <h1 id="log-title" tabIndex={-1}>Судовой журнал</h1>
+      <p className="doc-intro">Как я работал с AI над этим сайтом. От первого макета до проверок,
+        которые пришлось добавить после запуска.</p>
+
+      <article className="log-feature">
         <div>
-          <div className="mono-label">SHIP’S LOG · AI WORKFLOW</div>
-          <h2 className="section-title">Судовой журнал разработки (строго по AI_WORKLOG.md)</h2>
+          <div className="doc-kicker">Из ревью кода · 5 декабря</div>
+          <h2>Семь тестов прошли. Запрос до модели не дошёл.</h2>
+          <p>Я попросил AI собрать обработчик вопросов и проверить его тестами.
+            Тесты запускали без ключа API, поэтому они не проверяли подготовку запроса к модели.
+            Ошибку обнаружили при ревью.</p>
         </div>
-      </div>
-
-      <p className="lead-note" style={{ marginBottom: 14 }}>
-        Честная хронология создания этого приложения: какие модели использовались, что решил
-        человек, какие ошибки AI нашли внешние аудиты и как проверялся результат.
-      </p>
-
-      <article className="detail-panel" style={{ marginBottom: 16 }}>
-        <div className="mono-label">СВОДКА ПРОЦЕССА · СРЕДЫ, ТОКЕНЫ И СЛЕДУЮЩИЙ ШАГ</div>
-        <div style={{ fontSize: '13.5px' }}>
-          <div>
-            <strong>Итого времени (Этапы 0–5):</strong> {WORKFLOW_META.totalTime}
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <strong>Фактические инструменты и модели:</strong> {WORKFLOW_META.toolsUsed}
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <strong>Токены:</strong> {WORKFLOW_META.tokensNote}
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <strong>Следующее улучшение:</strong> {WORKFLOW_META.nextImprovement}
-          </div>
+        <div>
+          <p>Python принимал скобки в примере JSON за поля шаблона.
+            Вызов <code>.format()</code> завершался с <code>KeyError</code>.</p>
+          <pre aria-label="Замена способа подстановки фактов"><code><del>− tpl.format(facts=data)</del>
+            <ins>+ tpl.replace("{'{facts}'}", data)</ins></code></pre>
+          <p>Теперь подставляются только факты. Я добавил тест с имитацией ответа модели,
+            а саму ошибку перенёс в шестой раунд игры.</p>
         </div>
       </article>
 
-      <article className="detail-panel" style={{ marginBottom: 16, borderLeft: '4px solid var(--stamp-human)' }}>
-        <div className="mono-label">ЧЕСТНЫЙ ЭПИЗОД РАБОТЫ С AI</div>
-        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '14.5px' }}>
-          {AI_FEATURED_EPISODE.title}
-        </strong>
-        <div className="callout" style={{ fontSize: '13.5px' }}>
-          <strong>Постановка:</strong> {AI_FEATURED_EPISODE.promptContext}
-        </div>
-        <div className="callout callout--warn" style={{ fontSize: '13.5px' }}>
-          <strong>Предложение AI:</strong> {AI_FEATURED_EPISODE.aiOutput}
-        </div>
-        <div className="callout callout--ok" style={{ fontSize: '13.5px' }}>
-          <strong>Решение человека и проверка:</strong> {AI_FEATURED_EPISODE.humanDecision}
-        </div>
-        <div className="detail-meta">{AI_FEATURED_EPISODE.auditTakeaway}</div>
-      </article>
-
-      <div className="clauses-stack">
-        {WORKLOG_STAGES.map((item) => (
-          <article key={item.stage} className="detail-panel">
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '14.5px' }}>
-                {item.stage}
-              </strong>
-              <span className="clause-status-tag clause-status-tag--cleared">
-                {item.date} · {item.duration}
-              </span>
-            </div>
-
-            <div className="detail-meta">Инструменты и модели: {item.tools}</div>
-            <p className="lead-note">{item.summary}</p>
-            <div className="callout">
-              <strong>Человек vs AI:</strong> {item.humanVsAi}
-            </div>
-            <div className="callout callout--warn">
-              <strong>Реальные правки и отклонённые решения:</strong>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                {item.realFixes.map((fix) => (
-                  <li key={fix}>{fix}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="detail-meta">
-              <strong>Проверка:</strong> {item.verification}
-            </div>
-          </article>
-        ))}
+      <div className="doc-section-heading">
+        <h2>Ход разработки</h2>
+        <a href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl/blob/main/AI_WORKLOG.md"
+          target="_blank" rel="noreferrer">Журнал на GitHub ↗</a>
       </div>
+      <div className="log-list">
+        {WORKLOG_STAGES.map(item => {
+          const [index, title] = item.stage.split(' · ');
+          return (
+            <details key={item.stage}>
+              <summary>
+                <span className="doc-index">{item.date.slice(0, 5)}</span>
+                <strong>{title}</strong>
+                <span className="log-number">{index}</span>
+                <Plus size={19} aria-hidden="true" />
+              </summary>
+              <div className="log-entry">
+                <p>{item.summary}</p>
+                <p>{item.humanVsAi}</p>
+                {item.realFixes.length > 0 && (
+                  <ul>{item.realFixes.map(fix => <li key={fix}>{fix}</li>)}</ul>
+                )}
+                <p><strong>Проверка. </strong>{item.verification}</p>
+                <div className="doc-index">{item.tools}{item.duration && ' · ' + item.duration}</div>
+              </div>
+            </details>
+          );
+        })}
+      </div>
+      <p className="doc-note">На этапы 0–6 ушло около 13 часов. Для последующих этапов время отдельно
+        не измерялось. Общего счётчика токенов за разработку я не вёл.</p>
     </section>
   );
 }

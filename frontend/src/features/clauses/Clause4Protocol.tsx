@@ -26,8 +26,7 @@ export function Clause4Protocol({
     <div className="console-split">
       <div className="console-col console-col--left">
         <p className="lead-note console-intro-note">
-          <strong>Позиция:</strong> незнакомый API или CMS осваиваются не «по памяти LLM», а по
-          жёсткому 4-шаговому протоколу:
+          Выберите шаг, чтобы увидеть пример из моей работы.
         </p>
 
         <div className="nodes-stack">
@@ -37,11 +36,12 @@ export function Clause4Protocol({
             return (
               <button
                 key={item.step}
+                aria-pressed={isCurrent}
                 type="button"
-                className={`node-btn ${isCurrent ? 'node-btn--active' : ''} ${isVisited ? 'node-btn--visited' : ''}`}
+                className="node-btn"
                 onClick={() => handleSelectStep(item.step)}
               >
-                <span className="node-code">{item.code}</span>
+                <span className="node-code">{isVisited ? '✓' : item.step}</span>
                 <span className="node-title">{item.title}</span>
               </button>
             );
@@ -52,14 +52,14 @@ export function Clause4Protocol({
       <div className="console-col console-col--right">
         <div className="detail-panel console-panel">
           <div className="detail-meta">
-            {current.code} · {current.title} · шагов: {visitedSteps.length}/{API_PROTOCOL_STEPS.length}
+            Шаг {current.step} · {current.title}
           </div>
           <p className="lead-note">{current.summary}</p>
           <div className="callout callout--ok">
-            <strong>Артефакт:</strong> {current.deliverable}
+            <strong>Результат.</strong> {current.deliverable}
           </div>
           {current.snippet && (
-            <div className="code-window" style={{ padding: '8px 10px', fontSize: '11.5px' }}>
+            <div className="code-window" style={{ padding: '8px 10px', fontSize: '13px' }}>
               <div className="code-text">{current.snippet}</div>
             </div>
           )}
@@ -68,8 +68,8 @@ export function Clause4Protocol({
         <div className="btn-row console-action-row">
           <button type="button" className="btn" onClick={onClear} disabled={isCleared}>
             {isCleared
-              ? 'Отсек 04 подтверждён · СООТВЕТСТВУЕТ'
-              : 'Подтвердить протокол и закрыть отсек 04'}
+              ? 'Проверка завершена'
+              : 'Подтвердить проверку'}
           </button>
         </div>
       </div>

@@ -84,30 +84,15 @@ export interface VisitResponse {
   recorded_at: string;
 }
 
-export interface BayScanState {
-  id: ClauseId;
-  bayCode: string;
-  shortTitle: string;
-  status: ClauseStatus;
-  /** 0..100 progressive clarity inside the X-Ray monitor */
-  clarity: number;
-  /** Number of remaining anomalies / unchecked items */
-  remainingItems: number;
-  totalItems: number;
-  /** Optional active scan highlight (e.g. during live LLM query) */
-  scanning?: boolean;
-  /** Optional custom anomaly status detail */
-  telemetryNote: string;
-}
-
 export interface PortfolioCase {
-  id: string;
+  id: 'newlog' | 'framecad' | 'domino' | 'clean-bl';
   code: string;
   title: string;
   role: string;
   stack: string[];
   summary: string;
   impact: string;
+  story: string;
   linkLabel?: string;
   linkUrl?: string;
 }

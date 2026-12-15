@@ -1,17 +1,17 @@
+import { PROD_SYSTEM_NODES } from '../../data/billOfLading';
 import type { ClauseId, ClauseStatus } from '../../types/inspection';
 
 interface BayXRayArtProps {
   bayId: ClauseId;
-  clarity: number;
   status: ClauseStatus;
-  /** BAY 01: visited node count 0..5 */
-  nodesVisited: number;
+  /** BAY 01: visited node IDs */
+  nodesVisited: string[];
   /** BAY 02: brief correct/answered progress 0..4 */
   briefProgress: number;
   /** BAY 03: per-round results (true=found, false=missed, undefined=unanswered) */
   defectResults: (boolean | undefined)[];
   /** BAY 04: protocol steps visited 0..4 */
-  protocolVisited: number;
+  protocolVisited: number[];
   /** BAY 05: AI confidence 0..100 or null */
   aiConfidence: number | null;
   aiScanning: boolean;
@@ -19,7 +19,6 @@ interface BayXRayArtProps {
 
 export function BayXRayArt({
   bayId,
-  clarity,
   status,
   nodesVisited,
   briefProgress,
@@ -29,6 +28,7 @@ export function BayXRayArt({
   aiScanning,
 }: BayXRayArtProps) {
   if (bayId === 'clause-1') {
+    const visited = (index: number) => nodesVisited.includes(PROD_SYSTEM_NODES[index].id);
     const nodes = [
       { x: 42, y: 66, label: 'NGX' },
       { x: 102, y: 44, label: 'N8N' },
@@ -51,7 +51,7 @@ export function BayXRayArt({
         {/* Data links between 5 nodes */}
         {nodes.slice(0, -1).map((n, i) => {
           const next = nodes[i + 1];
-          const activeLink = i + 1 < nodesVisited || status === 'cleared';
+          const activeLink = visited(i) && visited(i + 1);
           return (
             <line
               key={n.label}
@@ -66,7 +66,7 @@ export function BayXRayArt({
 
         {/* 5 architecture nodes */}
         {nodes.map((n, idx) => {
-          const checked = idx < nodesVisited || status === 'cleared';
+          const checked = visited(idx);
           return (
             <g key={n.label}>
               <rect
@@ -90,7 +90,7 @@ export function BayXRayArt({
           );
         })}
         <text x="160" y="132" textAnchor="middle" className="xr-sub">
-          VPS NODE TOPOLOGY · {Math.min(nodesVisited, 5)}/5 VERIFIED
+          VPS NODE TOPOLOGY · {nodesVisited.length}/5 VERIFIED
         </text>
       </svg>
     );
@@ -122,7 +122,7 @@ export function BayXRayArt({
           <rect x="200" y="42" width="66" height="38" rx="2" className={balanced ? 'xr-box-ok' : 'xr-box-warn'} />
           <line x1="200" y1="54" x2="266" y2="54" className="xr-dim" />
           <text x="233" y="68" textAnchor="middle" className="xr-label">
-            -25% COST
+            СРОК
           </text>
         </g>
 
@@ -154,8 +154,8 @@ export function BayXRayArt({
       <svg className="bay-art-svg" viewBox="0 0 320 144" aria-hidden="true">
         {slots.map((slot, idx) => {
           const res = defectResults[idx];
-          const isInspected = res !== undefined || status === 'cleared';
-          const isOk = res === true || status === 'cleared';
+          const isInspected = res !== undefined;
+          const isOk = res === true;
           return (
             <g key={slot.code}>
               <rect
@@ -210,7 +210,7 @@ export function BayXRayArt({
     return (
       <svg className="bay-art-svg" viewBox="0 0 320 144" aria-hidden="true">
         {layers.map((layer, idx) => {
-          const locked = idx < protocolVisited || status === 'cleared';
+          const locked = protocolVisited.includes(idx + 1);
           const driftX = locked ? 0 : (idx % 2 === 0 ? -16 : 16);
           return (
             <g key={layer.label} transform={`translate(${driftX}, 0)`}>
@@ -229,14 +229,14 @@ export function BayXRayArt({
           );
         })}
         <text x="160" y="132" textAnchor="middle" className="xr-sub">
-          API ONBOARDING STACK · {Math.min(protocolVisited, 4)}/4 LOCKED
+          API ONBOARDING STACK · {protocolVisited.length}/4 LOCKED
         </text>
       </svg>
     );
   }
 
   // BAY 05: Live AI Core + 95% Confidence Gate Gauge
-  const confPct = aiConfidence !== null ? Math.round(aiConfidence) : status === 'cleared' ? 96 : Math.round(clarity);
+  const confPct = Math.round(aiConfidence ?? 0);
   const arcLen = 157; // semicircle r=50 -> pi*50 ~= 157
   const filledLen = Math.round((Math.min(100, Math.max(0, confPct)) / 100) * arcLen);
   const isPass = status === 'cleared' || (aiConfidence !== null && aiConfidence >= 95);
@@ -250,7 +250,7 @@ export function BayXRayArt({
         FACTS_KB
       </text>
       <text x="60" y="80" textAnchor="middle" className="xr-tiny">
-        5 BLOCKS
+        FACTS
       </text>
       <line x1="98" y1="70" x2="146" y2="70" className={aiScanning ? 'xr-line-scan' : 'xr-line-bright'} />
 

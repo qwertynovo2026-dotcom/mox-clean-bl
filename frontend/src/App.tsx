@@ -1,5 +1,5 @@
 import { ArrowRight, FileCheck2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TerminalHeader } from './components/TerminalHeader';
 import { API_PROTOCOL_STEPS, BL_REQUISITES, BRIEF_STEPS, CLAUSE_TITLES, PROD_SYSTEM_NODES } from './data/billOfLading';
 import { DEFECT_ROUNDS } from './data/defects';
@@ -10,6 +10,7 @@ import { Clause3Defects, isDefectLineMatch } from './features/clauses/Clause3Def
 import { Clause4Protocol } from './features/clauses/Clause4Protocol';
 import { Clause5CustomAI } from './features/clauses/Clause5CustomAI';
 import { CoverScreen } from './features/cover/CoverScreen';
+import { useReturnView } from './features/cover/useReturnView';
 import { CargoManifestView } from './features/manifest/CargoManifestView';
 import { XRayScannerMonitor } from './features/scanner/XRayScannerMonitor';
 import { ShipLogView } from './features/worklog/ShipLogView';
@@ -27,7 +28,6 @@ import {
 import { formatMaritimeUtc } from './lib/maritimeTime';
 import type {
   ActiveTab,
-  BayScanState,
   BudgetSnapshot,
   ClauseId,
   ClauseStatus,
@@ -86,8 +86,7 @@ function saveIssuedSnapshot(sessionId: string, snapshot: IssuedActSnapshot): voi
 export function App() {
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [companyName, setCompanyName] = useState<string>(() => loadInitialCompany());
-  // Two-screen flow: Screen 1 = 'cover' (Bill of Lading over live monitor), Screen 2 = 'workspace' (Inside IDC monitor)
-  const [screen, setScreen] = useState<'cover' | 'workspace'>('cover');
+  const { visible: inWorkspace, open: openWorkspace, close: returnToPortfolio } = useReturnView();
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspect');
   const [activeBay, setActiveBay] = useState<ClauseId>('clause-1');
   const [scannerMode, setScannerMode] = useState<ScannerMode>('xray');
@@ -204,22 +203,41 @@ export function App() {
     [sessionId],
   );
 
-  const handleEnterScanner = useCallback(
-    (enteredCompany: string, skipped: boolean) => {
-      persistCompanyAndVisit(enteredCompany, skipped);
-      setActiveTab('inspect');
-      setScreen('workspace');
-    },
-    [persistCompanyAndVisit],
-  );
+  useLayoutEffect(() => {
+    if (window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!inWorkspace) return;
+    window.scrollTo(0, 0);
+    document.querySelector<HTMLElement>('.operator-deck-title, .doc-body h1')?.focus({ preventScroll: true });
+  }, [inWorkspace, activeTab, activeBay]);
+
+  useLayoutEffect(() => {
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      document.querySelector('.console-split--code [role="status"]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [defectAnswers]);
+
+  useLayoutEffect(() => {
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      document.querySelector('#clause-2 .console-col--right .callout')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [briefAnswers]);
+
+  useLayoutEffect(() => {
+    if (customResult && window.matchMedia('(max-width: 760px)').matches) {
+      document.querySelector('#clause-5 .console-panel')?.scrollIntoView({ block: 'start' });
+    }
+  }, [customResult]);
 
   const handleJumpTabFromCover = useCallback(
     (tab: Exclude<ActiveTab, 'inspect'>, enteredCompany: string) => {
       persistCompanyAndVisit(enteredCompany, !enteredCompany.trim());
       setActiveTab(tab);
-      setScreen('workspace');
+      openWorkspace();
     },
-    [persistCompanyAndVisit],
+    [persistCompanyAndVisit, openWorkspace],
   );
 
   const handleSelectTab = useCallback((tab: ActiveTab) => {
@@ -236,6 +254,13 @@ export function App() {
     },
     [sendTelemetry, sessionId],
   );
+
+  const handleEnterScanner = (enteredCompany: string, skipped: boolean, bay?: ClauseId) => {
+    persistCompanyAndVisit(enteredCompany, skipped);
+    handleSelectBay(bay ?? activeBay);
+    setActiveTab('inspect');
+    openWorkspace();
+  };
 
   const markClauseCleared = (clauseId: ClauseId) => {
     setClauseStatuses((prev) => ({ ...prev, [clauseId]: 'cleared' }));
@@ -381,6 +406,7 @@ export function App() {
       } else {
         nextSnapshot = {
           issuedAt,
+          companyName,
           verdict: canonicalVerdict,
           clauseStatuses: { ...clauseStatuses },
           defectScore,
@@ -422,8 +448,8 @@ export function App() {
     viewedBaysRef.current.clear();
     setActiveTab('inspect');
     setActiveBay('clause-1');
-    setScreen('cover');
-  }, []);
+    returnToPortfolio();
+  }, [returnToPortfolio]);
 
   const clearedCount = useMemo(
     () => Object.values(clauseStatuses).filter((s) => s === 'cleared').length,
@@ -445,119 +471,16 @@ export function App() {
     [defectAnswers],
   );
 
-  const bayStates: BayScanState[] = useMemo(() => {
-    const answeredBriefCount = Object.keys(briefAnswers).length;
-    const answeredDefectsCount = Object.keys(defectAnswers).length;
-    const aiClarity =
-      clauseStatuses['clause-5'] === 'cleared'
-        ? 100
-        : customLoading
-          ? 65
-          : customResult
-            ? Math.min(88, Math.max(45, Math.round(customResult.confidence * 100)))
-            : customInput.trim().length >= 5
-              ? 28
-              : 10;
-
-    return [
-      {
-        id: 'clause-1',
-        bayCode: 'BAY 01',
-        shortTitle: 'Инфраструктура',
-        status: clauseStatuses['clause-1'],
-        clarity:
-          clauseStatuses['clause-1'] === 'cleared'
-            ? 100
-            : Math.round((prodVisitedNodes.length / PROD_SYSTEM_NODES.length) * 85),
-        remainingItems: Math.max(0, PROD_SYSTEM_NODES.length - prodVisitedNodes.length),
-        totalItems: PROD_SYSTEM_NODES.length,
-        telemetryNote:
-          clauseStatuses['clause-1'] === 'cleared'
-            ? 'Узлы VPS подтверждены · ОК'
-            : `Узлов: ${prodVisitedNodes.length}/${PROD_SYSTEM_NODES.length}`,
-      },
-      {
-        id: 'clause-2',
-        bayCode: 'BAY 02',
-        shortTitle: 'Экономика',
-        status: clauseStatuses['clause-2'],
-        clarity:
-          clauseStatuses['clause-2'] === 'cleared'
-            ? 100
-            : Math.round((answeredBriefCount / BRIEF_STEPS.length) * 85),
-        remainingItems: Math.max(0, BRIEF_STEPS.length - answeredBriefCount),
-        totalItems: BRIEF_STEPS.length,
-        telemetryNote:
-          clauseStatuses['clause-2'] === 'cleared'
-            ? 'Экономика сбалансирована · ОК'
-            : `Шагов брифа: ${answeredBriefCount}/${BRIEF_STEPS.length}`,
-      },
-      {
-        id: 'clause-3',
-        bayCode: 'BAY 03',
-        shortTitle: 'AI-код',
-        status: clauseStatuses['clause-3'],
-        clarity:
-          clauseStatuses['clause-3'] === 'cleared'
-            ? 100
-            : defectGameStarted
-              ? Math.max(18, Math.round((answeredDefectsCount / DEFECT_ROUNDS.length) * 95))
-              : 12,
-        remainingItems: Math.max(0, DEFECT_ROUNDS.length - answeredDefectsCount),
-        totalItems: DEFECT_ROUNDS.length,
-        telemetryNote:
-          clauseStatuses['clause-3'] === 'cleared'
-            ? `Аудит пройден (${defectScore ?? 0}/${DEFECT_ROUNDS.length}) · ОК`
-            : defectGameStarted
-              ? `Аномалий: ${answeredDefectsCount}/${DEFECT_ROUNDS.length}`
-              : '6 аномалий AI-кода',
-      },
-      {
-        id: 'clause-4',
-        bayCode: 'BAY 04',
-        shortTitle: 'Стек',
-        status: clauseStatuses['clause-4'],
-        clarity:
-          clauseStatuses['clause-4'] === 'cleared'
-            ? 100
-            : Math.round((protocolVisitedSteps.length / API_PROTOCOL_STEPS.length) * 85),
-        remainingItems: Math.max(0, API_PROTOCOL_STEPS.length - protocolVisitedSteps.length),
-        totalItems: API_PROTOCOL_STEPS.length,
-        telemetryNote:
-          clauseStatuses['clause-4'] === 'cleared'
-            ? 'Протокол входа проверен · ОК'
-            : `Шагов: ${protocolVisitedSteps.length}/${API_PROTOCOL_STEPS.length}`,
-      },
-      {
-        id: 'clause-5',
-        bayCode: 'BAY 05',
-        shortTitle: 'Live AI',
-        status: clauseStatuses['clause-5'],
-        clarity: aiClarity,
-        remainingItems: clauseStatuses['clause-5'] === 'cleared' ? 0 : 1,
-        totalItems: 1,
-        scanning: customLoading,
-        telemetryNote: customLoading
-          ? 'Запрос к FastAPI + Budget Guard...'
-          : clauseStatuses['clause-5'] === 'cleared'
-            ? `Уверенность ${Math.round((customResult?.confidence ?? 0.96) * 100)}% · ОК`
-            : clauseStatuses['clause-5'] === 'needs_call'
-              ? 'Уверенность < 95% · на созвон'
-              : 'Проверка порога 95%',
-      },
-    ];
-  }, [
-    briefAnswers,
-    clauseStatuses,
-    customInput,
-    customLoading,
-    customResult,
-    defectAnswers,
-    defectGameStarted,
-    defectScore,
-    prodVisitedNodes.length,
-    protocolVisitedSteps.length,
-  ]);
+  const briefCount = Object.keys(briefAnswers).length;
+  const hasProgress = !!issuedSnapshot || clearedCount + needsCallCount > 0 || prodVisitedNodes.length > 1 ||
+    briefCount > 0 || defectGameStarted || protocolVisitedSteps.length > 1 || !!customInput.trim();
+  const progress = {
+    'clause-1': `Просмотрено узлов · ${prodVisitedNodes.length}/${PROD_SYSTEM_NODES.length}`,
+    'clause-2': `Ответов · ${briefCount}/${BRIEF_STEPS.length}`,
+    'clause-3': `Раундов пройдено · ${Object.keys(defectAnswers).length}/${DEFECT_ROUNDS.length}`,
+    'clause-4': `Просмотрено шагов · ${protocolVisitedSteps.length}/${API_PROTOCOL_STEPS.length}`,
+    'clause-5': customLoading ? 'Ищу ответ…' : 'AI-ассистент',
+  };
 
   const activeBayIdx = CLAUSE_ORDER.indexOf(activeBay);
   const nextBayId =
@@ -567,41 +490,16 @@ export function App() {
   const activeBayMeta = CLAUSE_TITLES[activeBay];
   const activeBayStatus = clauseStatuses[activeBay];
 
-  const statusTagLabel = (st: ClauseStatus) => {
-    if (st === 'cleared') return 'СООТВЕТСТВУЕТ';
-    if (st === 'needs_call') return 'НА СОЗВОН';
-    return 'НА ДОСМОТРЕ';
-  };
-
-  // SCREEN 1: Paper Bill of Lading held in front of live X-Ray Monitor
-  if (screen === 'cover') {
-    return (
-      <CoverScreen
-        initialCompany={companyName}
-        clauseStatuses={clauseStatuses}
-        clearedCount={clearedCount}
-        allClean={allClean}
-        budget={budget}
-        onEnterScanner={handleEnterScanner}
-        onJumpTab={handleJumpTabFromCover}
-      />
-    );
-  }
-
-  // SCREEN 2: Inside the IDC X-Ray Monitor (Maximum Space for Scanner + Interactive Questions)
-  return (
-    <div className="workstation-root">
-      {/* Only show TerminalHeader on secondary tabs; on 'inspect' the single 38px monitor bar handles everything! */}
+  const workspace = inWorkspace && (
+    <div className={activeTab === 'inspect' ? 'workstation-root inspection-root' : 'workstation-root inspection-root doc-root'}>
       {activeTab !== 'inspect' && (
         <TerminalHeader
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
           clearedCount={clearedCount}
-          needsCallCount={needsCallCount}
           budget={budget}
           budgetError={budgetError}
-          companyName={companyName}
-          onOpenIntro={() => setScreen('cover')}
+          onOpenIntro={returnToPortfolio}
         />
       )}
 
@@ -609,65 +507,36 @@ export function App() {
         {activeTab === 'inspect' && (
           <div className="workstation-inspect">
             <XRayScannerMonitor
-              bays={bayStates}
+              bays={CLAUSE_ORDER}
+              statuses={clauseStatuses}
               activeBayId={activeBay}
               onSelectBay={handleSelectBay}
               mode={scannerMode}
               onToggleMode={setScannerMode}
               containerNo={BL_REQUISITES.containerNo}
               clearedCount={clearedCount}
-              allClean={allClean}
               budget={budget}
-              companyName={companyName}
-              onBackToCover={() => setScreen('cover')}
+              budgetError={budgetError}
+              onBackToCover={returnToPortfolio}
               onOpenCertificate={() => handleSelectTab('certificate')}
-              nodesVisited={prodVisitedNodes.length}
-              briefProgress={Object.keys(briefAnswers).length}
+              nodesVisited={prodVisitedNodes}
+              briefProgress={briefCount}
               defectResults={defectResults}
-              protocolVisited={protocolVisitedSteps.length}
+              protocolVisited={protocolVisitedSteps}
               aiConfidence={customResult ? customResult.confidence * 100 : null}
               aiScanning={customLoading}
             />
 
-            {/* SPACIOUS LOWER DECK (~550px+ height on laptops!) */}
-            <section
-              id={activeBay}
-              className={`operator-deck operator-deck--${activeBayStatus}`}
-              aria-label="Рабочая зона активного отсека"
-            >
-              <div className="operator-deck-bar">
-                <div className="operator-deck-title-group">
-                  <span className="clause-index">{activeBayMeta.code}</span>
-                  <h1 className="operator-deck-title">{activeBayMeta.full}</h1>
-                  <span className={`clause-status-tag clause-status-tag--${activeBayStatus}`}>
-                    {statusTagLabel(activeBayStatus)}
-                  </span>
-                </div>
-
-                <div className="operator-deck-actions">
-                  {nextBayId ? (
-                    <button
-                      type="button"
-                      className="btn btn--secondary btn--compact"
-                      onClick={() => handleSelectBay(nextBayId)}
-                    >
-                      <span>К {CLAUSE_TITLES[nextBayId].code}</span>
-                      <ArrowRight size={14} aria-hidden="true" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn--compact"
-                      onClick={() => handleSelectTab('certificate')}
-                    >
-                      <FileCheck2 size={14} aria-hidden="true" />
-                      <span>Выпустить Акт B/L ({clearedCount}/5)</span>
-                    </button>
-                  )}
-                </div>
+            <section id={activeBay} className="operator-deck folio-width" aria-labelledby="task-heading">
+              <div className="task-meta">
+                <strong>Задание {activeBayIdx + 1} из {CLAUSE_ORDER.length}</strong>
+                <span>{progress[activeBay]}</span>
+                {activeBayStatus !== 'pending' && (
+                  <strong role="status">{activeBayStatus === 'cleared' ? '✓ Выполнено' : 'Обсудить лично'}</strong>
+                )}
               </div>
-
-              <div className="operator-deck-content">
+              <h1 id="task-heading" tabIndex={-1} className="operator-deck-title">{activeBayMeta.full}</h1>
+              <div key={activeBay} className="operator-deck-content">
                 {activeBay === 'clause-1' && (
                   <Clause1Production
                     isCleared={activeBayStatus === 'cleared'}
@@ -682,7 +551,10 @@ export function App() {
                     answers={briefAnswers}
                     isCleared={activeBayStatus === 'cleared'}
                     onSelectOption={handleSelectBriefOption}
-                    onChangeStep={setBriefStepIndex}
+                    onChangeStep={index => {
+                      setBriefStepIndex(index);
+                      document.getElementById('task-heading')?.scrollIntoView();
+                    }}
                     onClear={() => markClauseCleared('clause-2')}
                   />
                 )}
@@ -693,8 +565,10 @@ export function App() {
                     answers={defectAnswers}
                     onStartGame={handleStartDefectGame}
                     onSelectLine={handleSelectDefectLine}
-                    onChangeRound={setDefectRoundIndex}
-                    onGoToNext={() => handleSelectBay('clause-4')}
+                    onChangeRound={index => {
+                      setDefectRoundIndex(index);
+                      document.getElementById('task-heading')?.scrollIntoView();
+                    }}
                   />
                 )}
                 {activeBay === 'clause-4' && (
@@ -716,57 +590,78 @@ export function App() {
                   />
                 )}
               </div>
+              <div className="operator-deck-actions">
+                {nextBayId ? (
+                  <button type="button" className="btn btn--secondary" onClick={() => handleSelectBay(nextBayId)}>
+                    Далее · {CLAUSE_TITLES[nextBayId].short} <ArrowRight size={18} aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn--secondary" onClick={() => handleSelectTab('certificate')}>
+                    <FileCheck2 size={18} aria-hidden="true" /> Посмотреть акт · {clearedCount}/5
+                  </button>
+                )}
+              </div>
             </section>
           </div>
         )}
 
         {activeTab !== 'inspect' && (
-          <div className="workstation-scroll-view">
-            <div className="workstation-doc-container">
-              {activeTab === 'worklog' && <ShipLogView />}
-              {activeTab === 'manifest' && <CargoManifestView />}
-              {activeTab === 'certificate' && (
-                <CertificateView
-                  companyName={companyName}
-                  clauseStatuses={clauseStatuses}
-                  defectScore={defectScore}
-                  defectMaxScore={DEFECT_ROUNDS.length}
-                  customQuestion={customQuestion}
-                  customAnswer={customResult?.answer ?? null}
-                  stats={stats}
-                  statsLoading={statsLoading}
-                  onRefreshStats={() => void loadStats()}
-                  onIssueBL={handleIssueBL}
-                  blIssuing={blIssuing}
-                  blIssueError={blIssueError}
-                  issuedSnapshot={issuedSnapshot}
-                  onResetInspection={handleResetInspection}
-                />
-              )}
+          <div key={activeTab} className="doc-body folio-width">
+            {activeTab === 'worklog' && <ShipLogView />}
+            {activeTab === 'manifest' && <CargoManifestView />}
+            {activeTab === 'certificate' && (
+              <CertificateView
+                onSaveRecipient={persistCompanyAndVisit}
+                onReview={id => {
+                  handleSelectBay(id);
+                  setActiveTab('inspect');
+                }}
+                companyName={companyName}
+                clauseStatuses={clauseStatuses}
+                defectScore={defectScore}
+                defectMaxScore={DEFECT_ROUNDS.length}
+                customQuestion={customQuestion}
+                customAnswer={customResult?.answer ?? null}
+                stats={stats}
+                statsLoading={statsLoading}
+                onRefreshStats={() => void loadStats()}
+                onIssueBL={handleIssueBL}
+                blIssuing={blIssuing}
+                blIssueError={blIssueError}
+                issuedSnapshot={issuedSnapshot}
+                onResetInspection={handleResetInspection}
+              />
+            )}
 
-              <footer className="footer-note no-print">
-                <span>
-                  ИДК-Портал · Геннадий Шендеровский · Контейнер {BL_REQUISITES.containerNo} (ISO 6346)
-                </span>
-                <span className="footer-links">
-                  <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">
-                    Telegram: @NewVoshod
-                  </a>
-                  <a href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
-                  <a
-                    href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    GitHub / AI_WORKLOG.md
-                  </a>
-                </span>
-              </footer>
-            </div>
+            <footer className="doc-footer no-print">
+              <strong>Геннадий Шендеровский</strong>
+              <a href="https://t.me/NewVoshod" target="_blank" rel="noreferrer">@NewVoshod</a>
+              <a href="mailto:gennadiynovo@gmail.com">gennadiynovo@gmail.com</a>
+              <a href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl" target="_blank" rel="noreferrer">GitHub</a>
+              <a href="https://github.com/qwertynovo2026-dotcom/mox-clean-bl/blob/main/AI_WORKLOG.md" target="_blank" rel="noreferrer">AI_WORKLOG.md</a>
+              <button type="button" onClick={returnToPortfolio}>В портфолио</button>
+            </footer>
           </div>
         )}
       </main>
     </div>
+  );
+
+  // Keep the selected screenshots, expanded details and camera angle on return.
+  return (
+    <>
+      <div hidden={inWorkspace}>
+        <CoverScreen
+          initialCompany={companyName}
+          hasProgress={hasProgress}
+          clearedCount={clearedCount}
+          allClean={allClean}
+          onEnterScanner={handleEnterScanner}
+          onJumpTab={handleJumpTabFromCover}
+        />
+      </div>
+      {workspace}
+    </>
   );
 }
 

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { StampBadge } from '../../components/StampBadge';
 import { FACT_TITLES } from '../../data/billOfLading';
 import type { CustomInspectResponse, StampKind } from '../../types/inspection';
@@ -12,9 +13,10 @@ interface Clause5CustomAIProps {
 }
 
 const PRESET_QUESTIONS = [
-  'Какой реальный стек и опыт с FastAPI, Docker и VPS в продакшн-проекте?',
-  'Почему переходите из логистики и не будете ли командовать командой?',
-  'Какой пиковый RPS выдерживает ваш проект на FastAPI и Docker?',
+  'Расскажите о проекте NewLog и его сервере',
+  'Какие расчёты есть в FrameCAD?',
+  'Как бот играет в домино «Пятёрочка»?',
+  'Какой пиковый RPS выдерживает проект?',
 ];
 
 const MODE_LABELS: Record<string, string> = {
@@ -33,6 +35,7 @@ export function Clause5CustomAI({
   onSubmitCustom,
   lastResult,
 }: Clause5CustomAIProps) {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
@@ -50,39 +53,26 @@ export function Clause5CustomAI({
       return 'нет подтверждающего блока — вынесено на созвон';
     }
     return factIds
-      .map((id) => (FACT_TITLES[id] ? `${FACT_TITLES[id]} [${id}]` : id))
+      .map((id) => (FACT_TITLES[id] ? FACT_TITLES[id] : id))
       .join('; ');
   };
 
   return (
     <div className="console-split">
       <div className="console-col console-col--left">
-        <div className="chips-row" aria-label="Быстрые примеры вопросов">
-          {PRESET_QUESTIONS.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              className="chip-btn"
-              disabled={loading}
-              onClick={() => onQuestionInputChange(preset)}
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <label htmlFor="custom-objection-input" className="mono-label">
-            Свой вопрос инспектора (5–500 символов · FastAPI + Budget Guard + порог 95%)
+            Вопрос о моей работе (5–500 символов)
           </label>
           <textarea
+            ref={inputRef}
             id="custom-objection-input"
             className="custom-textarea"
             value={questionInput}
             onChange={(e) => onQuestionInputChange(e.target.value)}
             maxLength={500}
             disabled={loading}
-            placeholder="Например: Как контролируется расход токенов и что происходит при падении LLM API?"
+            placeholder="Какой у вас опыт работы с Python и Docker?"
           />
 
           {errorMsg && (
@@ -93,11 +83,28 @@ export function Clause5CustomAI({
 
           <div className="btn-row">
             <button type="submit" className="btn" disabled={loading}>
-              {loading ? 'Сканирование через Budget Guard...' : 'Отправить запрос AI →'}
+              {loading ? 'Ищу ответ…' : 'Задать вопрос →'}
             </button>
             <span className="mono-label">{questionInput.trim().length} / 500</span>
           </div>
         </form>
+        <div className="detail-meta">Примеры вопросов</div>
+        <div className="chips-row" aria-label="Быстрые примеры вопросов">
+          {PRESET_QUESTIONS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className="chip-btn"
+              disabled={loading}
+              onClick={() => {
+                onQuestionInputChange(preset);
+                inputRef.current?.focus();
+              }}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="console-col console-col--right" aria-live="polite">
@@ -126,7 +133,7 @@ export function Clause5CustomAI({
               {lastResult.answer}
             </p>
 
-            <div className="callout" style={{ fontSize: '12px' }}>
+            <div className="callout" >
               <div>
                 <strong>Режим:</strong>{' '}
                 {lastResult.mode === 'llm' && lastResult.model
@@ -134,7 +141,7 @@ export function Clause5CustomAI({
                   : MODE_LABELS[lastResult.mode] ?? lastResult.mode}
               </div>
               <div style={{ marginTop: 3 }}>
-                <strong>Источник (facts_kb):</strong> {formatMatchedSources(lastResult.matched_facts)}
+                <strong>Источник:</strong> {formatMatchedSources(lastResult.matched_facts)}
               </div>
               <div style={{ marginTop: 3 }}>
                 <strong>Расход:</strong> {lastResult.tokens_used} токенов ·{' '}
@@ -146,12 +153,11 @@ export function Clause5CustomAI({
           </div>
         ) : (
           <div className="detail-panel console-panel">
-            <div className="detail-meta">ГОТОВНОСТЬ КАНАЛА · /API/INSPECT/CUSTOM</div>
+            <div className="detail-meta">Как работает ассистент</div>
             <p className="lead-note">
-              Выберите один из быстрых примеров слева или задайте свой вопрос. Если ответ есть в
-              проверенной базе фактов (`≥ 95%`), отсек 05 сфокусируется и получит штамп{' '}
-              <strong>ФРАХТ ОПЛАЧЕН</strong>. Если спросите про зарплату или неподтверждённый RPS —
-              модель честно перенесёт пункт на созвон.
+              Выберите пример или задайте свой вопрос. Ассистент опирается на сведения о моих проектах
+              и опыте. Если данных не хватает или оценка уверенности ниже 95%, вопрос попадёт
+              в список для личного разговора.
             </p>
           </div>
         )}

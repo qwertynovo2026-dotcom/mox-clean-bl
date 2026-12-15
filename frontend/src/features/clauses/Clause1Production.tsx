@@ -1,87 +1,51 @@
 import { useState } from 'react';
-import { StampBadge } from '../../components/StampBadge';
 import { PROD_SYSTEM_NODES } from '../../data/billOfLading';
 
 interface Clause1ProductionProps {
-  isCleared: boolean;
-  visitedIds: string[];
-  onVisitNode: (nodeId: string) => void;
-  onClear: () => void;
+  isCleared?: boolean;
+  visitedIds?: string[];
+  onVisitNode?: (nodeId: string) => void;
+  onClear?: () => void;
 }
 
-export function Clause1Production({
-  isCleared,
-  visitedIds,
-  onVisitNode,
-  onClear,
-}: Clause1ProductionProps) {
-  const [selectedId, setSelectedId] = useState<string>(PROD_SYSTEM_NODES[0].id);
+export function Clause1Production({ isCleared, visitedIds, onVisitNode, onClear }: Clause1ProductionProps) {
+  const [selected, setSelected] = useState(0);
+  const node = PROD_SYSTEM_NODES[selected];
 
-  const activeNode =
-    PROD_SYSTEM_NODES.find((n) => n.id === selectedId) ?? PROD_SYSTEM_NODES[0];
-
-  const handleSelectNode = (nodeId: string) => {
-    setSelectedId(nodeId);
-    onVisitNode(nodeId);
+  const selectNode = (index: number) => {
+    setSelected(index);
+    onVisitNode?.(PROD_SYSTEM_NODES[index].id);
   };
 
   return (
-    <div className="console-split">
-      <div className="console-col console-col--left">
-        <p className="lead-note console-intro-note">
-          <strong>Факт:</strong> без формального IT-найма, но с запущенным собственным B2B-продом
-          на VPS. Кликайте по узлам — каждый проясняет рентген выше:
-        </p>
-
-        <div className="nodes-stack" role="tablist" aria-label="Узлы продакшн-системы">
-          {PROD_SYSTEM_NODES.map((node) => {
-            const isActive = node.id === activeNode.id;
-            const isVisited = visitedIds.includes(node.id);
-            return (
-              <button
-                key={node.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`node-btn ${isActive ? 'node-btn--active' : ''} ${isVisited ? 'node-btn--visited' : ''}`}
-                onClick={() => handleSelectNode(node.id)}
-              >
-                <span className="node-code">{node.code}</span>
-                <span className="node-title">{node.title}</span>
-                <span className="node-sub">{node.subtitle}</span>
-              </button>
-            );
-          })}
+    <div className="architecture">
+      <p className="lead-note">Выберите узел, чтобы увидеть проблему и моё решение.</p>
+      <div className="console-split">
+        <div className="nodes-stack" role="group" aria-label="Архитектура NewLog">
+          {PROD_SYSTEM_NODES.map((item, index) => (
+            <button type="button" className="node-btn" key={item.id} aria-pressed={index === selected}
+              onClick={() => selectNode(index)}>
+              <span className="node-code">{visitedIds?.includes(item.id) ? '✓' : item.code.slice(0, 2)}</span>
+              <span>{item.title}<small>{item.subtitle}</small></span>
+            </button>
+          ))}
         </div>
-      </div>
-
-      <div className="console-col console-col--right" role="tabpanel">
-        <div className="detail-panel console-panel">
-          <div className="detail-meta">
-            {activeNode.code} · {activeNode.stack} · осмотрено: {visitedIds.length}/{PROD_SYSTEM_NODES.length}
+        <select aria-label="Часть системы" value={selected} onChange={event => selectNode(Number(event.target.value))}>
+          {PROD_SYSTEM_NODES.map((item, index) => (
+            <option key={item.id} value={index}>{item.code.slice(0, 2)} · {item.title}</option>
+          ))}
+        </select>
+        <div className="console-col">
+          <div className="architecture-detail" aria-live="polite">
+            <div className="detail-meta">{node.stack}</div>
+            <p>{node.purpose}</p>
+            <div className="callout callout--warn"><strong>Проблема</strong>{node.incident}</div>
+            <div className="callout callout--ok"><strong>Решение</strong>{node.safeguard}</div>
           </div>
-          <p className="lead-note">
-            <strong>Назначение:</strong> {activeNode.purpose}
-          </p>
-          <div className="callout callout--warn">
-            <strong>{activeNode.incident}</strong>
-          </div>
-          <div className="callout callout--ok">
-            <strong>Как закрыто в коде:</strong> {activeNode.safeguard}
-          </div>
-        </div>
-
-        <div className="btn-row console-action-row">
-          <button type="button" className="btn" onClick={onClear} disabled={isCleared}>
-            {isCleared
-              ? 'Отсек 01 подтверждён · СООТВЕТСТВУЕТ'
-              : 'Подтвердить узлы и закрыть отсек 01'}
-          </button>
-          {isCleared && (
-            <StampBadge
-              kind="opened_matches"
-              subtitle={`узлов проверено: ${visitedIds.length}/${PROD_SYSTEM_NODES.length}`}
-            />
+          {onClear && (
+            <button type="button" className="btn" onClick={onClear} disabled={isCleared}>
+              {isCleared ? 'Архитектура проверена' : 'Подтвердить проверку'}
+            </button>
           )}
         </div>
       </div>

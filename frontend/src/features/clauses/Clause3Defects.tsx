@@ -9,7 +9,6 @@ interface Clause3DefectsProps {
   onStartGame: () => void;
   onSelectLine: (roundId: string, lineNum: number) => void;
   onChangeRound: (nextIndex: number) => void;
-  onGoToNext?: () => void;
 }
 
 export function isDefectLineMatch(
@@ -27,7 +26,6 @@ export function Clause3Defects({
   onStartGame,
   onSelectLine,
   onChangeRound,
-  onGoToNext,
 }: Clause3DefectsProps) {
   const totalRounds = DEFECT_ROUNDS.length;
   const currentRound = DEFECT_ROUNDS[roundIndex];
@@ -42,31 +40,11 @@ export function Clause3Defects({
 
   if (!started) {
     return (
-      <div className="console-split">
-        <div className="console-col console-col--left">
-          <div className="detail-panel console-panel">
-            <div className="detail-meta">КАРАНТИН AI-КОДА · 6 АНОМАЛИЙ НА РЕНТГЕНЕ</div>
-            <p className="lead-note">
-              Быстрая генерация AI экономит часы, но без инженерного досмотра пропускает утечки
-              ключей, SQL-инъекции и тихие логические баги (включая реальный баг разработки этого
-              приложения).
-            </p>
-            <div className="btn-row">
-              <button type="button" className="btn" onClick={onStartGame}>
-                Запустить аудит AI-кода ({totalRounds} раундов) →
-              </button>
-            </div>
-          </div>
-        </div>
-        <div className="console-col console-col--right">
-          <div className="detail-panel console-panel">
-            <div className="detail-meta">КАК РАБОТАЕТ ДОСМОТР</div>
-            <p className="lead-note">
-              В каждом раунде кликайте прямо по строке кода с уязвимостью. На экране ИДК выше
-              каждая найденная строка гасит красную аномалию и повышает резкость контейнера.
-            </p>
-          </div>
-        </div>
+      <div className="game-intro">
+        <p>Я собрал шесть фрагментов кода. В последнем раунде вам попадётся ошибка,
+          из-за которой на этом сайте не уходил запрос к модели.</p>
+        <p>Нажмите на строку с ошибкой. После каждого ответа я покажу, что сломалось и как это исправить.</p>
+        <button type="button" className="btn" onClick={onStartGame}>Начать игру →</button>
       </div>
     );
   }
@@ -75,7 +53,7 @@ export function Clause3Defects({
     <div className="console-split console-split--code">
       <div className="console-col console-col--left">
         <div className="console-code-bar">
-          <div className="round-pills" role="navigation" aria-label="Раунды игры дефектов">
+          <div className="round-pills" role="navigation" aria-label="Раунды игры">
             {DEFECT_ROUNDS.map((round, idx) => {
               const roundAns = answers[round.id];
               const unlocked = idx <= answeredCount || roundAns !== undefined || idx === roundIndex;
@@ -95,7 +73,7 @@ export function Clause3Defects({
                   onClick={() => onChangeRound(idx)}
                   aria-current={isCurrent ? 'step' : undefined}
                 >
-                  Р{round.index}
+                  {round.index}
                   {roundAns !== undefined ? (isDefectLineMatch(round, roundAns) ? ' ✓' : ' ×') : ''}
                 </button>
               );
@@ -106,6 +84,12 @@ export function Clause3Defects({
           </span>
         </div>
 
+        {currentRound && (
+          <p className="round-prompt">
+            <strong>{currentRound.title}</strong>
+            {currentRound.context}
+          </p>
+        )}
         {currentRound && (
           <div
             className="code-window code-window--interactive"
@@ -154,22 +138,15 @@ export function Clause3Defects({
             <div className="detail-meta">
               {currentRound.sourceTag} · Раунд {currentRound.index}/{totalRounds}
             </div>
-            <div style={{ fontWeight: 700, fontSize: '14px' }}>{currentRound.title}</div>
-            <p className="lead-note" style={{ fontSize: '13px' }}>
-              {currentRound.context}
-            </p>
-
             {!isAnswered ? (
-              <div className="callout">
-                Кликните по дефектной строке кода слева, чтобы обезвредить аномалию на рентгене.
-              </div>
+              <p className="lead-note">После выбора строки здесь появится разбор. На каждый раунд даётся одна попытка.</p>
             ) : (
-              <div className="callout callout--ok" style={{ fontSize: '12.5px' }}>
+              <div role="status" className={isDefectLineMatch(currentRound, chosenLine) ? 'callout callout--ok' : 'callout callout--warn'}>
                 <div>
                   <strong>
                     {isDefectLineMatch(currentRound, chosenLine)
-                      ? 'Верно, дефект пойман!'
-                      : `Мимо (строка ${chosenLine}) — дефект в строке ${currentRound.defectLine}.`}
+                      ? 'Верно!'
+                      : `Вы выбрали строку ${chosenLine}. Ошибка в строке ${currentRound.defectLine}.`}
                   </strong>{' '}
                   {currentRound.aiTrapReason}
                 </div>
@@ -197,11 +174,6 @@ export function Clause3Defects({
                   kind="human_verified"
                   subtitle={`дефектов найдено: ${computedScore} из ${totalRounds}`}
                 />
-                {onGoToNext && (
-                  <button type="button" className="btn" onClick={onGoToNext}>
-                    Прокатить на BAY 04 →
-                  </button>
-                )}
                 <button type="button" className="btn btn--secondary" onClick={onStartGame}>
                   Заново
                 </button>
